@@ -1,6 +1,19 @@
 # Kameravision — Real-Time Bottle Counting & Quality Inspection
 
-Sistem penghitungan botol dan inspeksi kualitas **GOOD / NOTGOOD** secara real-time untuk lini konveyor. Citra diproses di laptop edge menggunakan **OpenVINO**, hasil hitungan dikirim melalui **MQTT (Mosquitto)**, dijembatani oleh **Node.js Bridge**, lalu ditampilkan pada **React Dashboard**.
+<!-- markdownlint-configure-file
+{
+  "MD013": {
+    "line_length": 80,
+    "code_blocks": false,
+    "tables": false
+  }
+}
+-->
+
+Sistem penghitungan botol dan inspeksi kualitas **GOOD / NOTGOOD** secara
+real-time untuk lini konveyor. Citra diproses di laptop edge menggunakan
+**OpenVINO**, hasil hitungan dikirim melalui **MQTT (Mosquitto)**, dijembatani
+oleh **Node.js Bridge**, lalu ditampilkan pada **React Dashboard**.
 
 ---
 
@@ -9,7 +22,7 @@ Sistem penghitungan botol dan inspeksi kualitas **GOOD / NOTGOOD** secara real-t
 Kameravision terdiri dari tiga lapisan utama:
 
 | Lapisan | Teknologi | Peran |
-|---|---|---|
+| --- | --- | --- |
 | **Edge Vision** | Python, OpenVINO, OpenCV, paho-mqtt | Membaca kamera/video, menjalankan deteksi dan tracking botol, menghitung lintasan melewati garis, memvonis kualitas, menyimpan bukti NOTGOOD, dan mempublikasikan payload MQTT. |
 | **Backend Bridge** | Node.js, `mqtt`, `pg`, HTTP bawaan Node | Berlangganan topik MQTT, menormalisasi payload, menyimpan ke buffer JSON atau PostgreSQL, menyediakan REST API, SSE, ekspor CSV, dan reset data. |
 | **Frontend Dashboard** | React 18, Vite 5, Recharts, Axios | Menampilkan KPI produksi, rasio kualitas, tren per menit, log deteksi, filter perangkat/rentang waktu, ekspor CSV, dan dialog reset. |
@@ -18,13 +31,19 @@ Alur singkat:
 
 1. Kamera USB, file video, atau stream RTSP/HTTP menjadi sumber frame.
 2. Model OpenVINO mendeteksi kelas `botol` dan `label`.
-3. Tracker dua tahap melacak botol; `LineCounter` menghitung botol yang melewati garis.
-4. Mode kualitas label menentukan `GOOD` bila label terlihat cukup banyak frame; jika tidak, `NOTGOOD`.
+3. Tracker dua tahap melacak botol; `LineCounter` menghitung botol yang melewati
+   garis.
+4. Mode kualitas label menentukan `GOOD` bila label terlihat cukup banyak frame;
+   jika tidak, `NOTGOOD`.
 5. Setiap botol yang sudah divonis dipublikasikan ke topik `vision/botol/count`.
-6. Bridge menyimpan payload dan mendorong pembaruan ke dashboard melalui SSE; dashboard juga melakukan polling setiap 5 detik sebagai fallback.
-7. Dashboard menampilkan data dan dapat mengekspor CSV atau mereset data melalui API bridge.
+6. Bridge menyimpan payload dan mendorong pembaruan ke dashboard melalui SSE;
+   dashboard juga melakukan polling setiap 5 detik sebagai fallback.
+7. Dashboard menampilkan data dan dapat mengekspor CSV atau mereset data melalui
+   API bridge.
 
-> **Catatan penting:** Dashboard **tidak** terhubung langsung ke MQTT. Walaupun paket `mqtt` tercantum di `dashboard/package.json`, kode `App.jsx` hanya memakai REST dan SSE dari bridge.
+> **Catatan penting:** Dashboard **tidak** terhubung langsung ke MQTT. Walaupun
+> paket `mqtt` tercantum di `dashboard/package.json`, kode `App.jsx` hanya
+> memakai REST dan SSE dari bridge.
 
 ---
 
@@ -88,7 +107,7 @@ sequenceDiagram
 ### B.3 Penjelasan aliran data
 
 | Tahap | Implementasi aktual |
-|---|---|
+| --- | --- |
 | **Akuisisi** | `--source 0` membuka kamera USB (di Windows memakai backend `CAP_DSHOW`). Path file dibuka dengan `cv2.VideoCapture(path)`. URL `http://`, `https://`, `rtsp://`, `rtmp://`, `udp://` dibuka dengan `CAP_FFMPEG`. Untuk sumber live, `LiveReader` membaca di thread terpisah dan selalu menyimpan frame terbaru. |
 | **Inferensi** | `AsyncDetector` memakai `ov.AsyncInferQueue` dengan jumlah job default 2. Model `best2_openvino_model` berukuran input `1x3x640x640`. Jika model punya lebih dari satu output (model segmentasi), cabang mask dipangkas dan hanya output deteksi yang dipakai. |
 | **Tracking** | `Tracker` bergaya ByteTrack dua tahap: deteksi confidence tinggi (`--conf`, default `0.35`) untuk asosiasi utama, lalu deteksi confidence rendah (`--conf-low`, default `0.15`) untuk menyelamatkan track yang terhalang. |
@@ -105,48 +124,65 @@ sequenceDiagram
 
 ### C.1 Edge Vision — `count_openvino_v2_quality.py`
 
-**Deteksi dan inferensi**
+#### Deteksi dan inferensi
 
 - Deteksi objek dengan OpenVINO pada perangkat `AUTO`, `GPU`, `CPU`, atau `NPU`.
 - Fallback otomatis ke CPU bila kompilasi model ke perangkat yang diminta gagal.
-- Asosiasi track–deteksi memakai Hungarian (`scipy.optimize.linear_sum_assignment`) bila SciPy tersedia, dengan fallback greedy bila tidak.
-- Preprocessing di dalam model (uint8 NHWC → float NCHW, BGR → RGB, skala 1/255) bila didukung; jika gagal, memakai preprocessing CPU.
+- Asosiasi track–deteksi memakai Hungarian
+  (`scipy.optimize.linear_sum_assignment`) bila SciPy tersedia, dengan fallback
+  greedy bila tidak.
+- Preprocessing di dalam model (uint8 NHWC → float NCHW, BGR → RGB, skala 1/255)
+  bila didukung; jika gagal, memakai preprocessing CPU.
 - Cache kompilasi OpenVINO melalui `--cache-dir` (default `ov_cache`).
 - Pembacaan metadata nama kelas dari `metadata.yaml` di folder model.
-- Filter kelas (`--classes`), filter ROI, filter ukuran box, dan penggabungan box botol yang terpotong (`--merge-x`).
-- NMS per kelas untuk model non-end-to-end, sehingga kotak `botol` dan `label` tidak saling menekan.
+- Filter kelas (`--classes`), filter ROI, filter ukuran box, dan penggabungan
+  box botol yang terpotong (`--merge-x`).
+- NMS per kelas untuk model non-end-to-end, sehingga kotak `botol` dan `label`
+  tidak saling menekan.
 
-**Counting**
+#### Counting
 
-- Penghitungan berbasis sisi garis dengan hysteresis, sehingga tahan terhadap jitter di sekitar garis.
+- Penghitungan berbasis sisi garis dengan hysteresis, sehingga tahan terhadap
+  jitter di sekitar garis.
 - Track yang lahir di sisi seberang garis tidak langsung dihitung.
 - Arah hitung `any`, `in`, atau `out`.
-- Mode `--one-way` melepas ID yang kembali ke sisi awal setelah dihitung; berguna saat ID tracker “dicuri” botol berikutnya.
+- Mode `--one-way` melepas ID yang kembali ke sisi awal setelah dihitung;
+  berguna saat ID tracker “dicuri” botol berikutnya.
 - Statistik total, masuk, keluar, laju botol/menit, FPS, dan latensi.
 - Ringkasan per menit di `summary.txt`.
 
-**Kualitas**
+#### Kualitas
 
-- **Mode label (dipakai oleh kedua skrip PowerShell):** botol dinilai `GOOD` bila label terlihat pada minimal `--label-min-frames` frame (default 2) di dalam jendela `--label-window` frame terakhir (default 30). Bila tidak, `NOTGOOD`.
-- **Mode kelas:** botol dinilai dari akumulasi confidence kelas NOTGOOD (`--ng-classes` / `--ng-names`) dengan bobot `--ng-weight`.
-- `--verdict-delay` menunda vonis beberapa frame setelah botol melewati garis agar bukti label lebih lengkap.
-- Snapshot bukti NOTGOOD otomatis disimpan ke `<folder sesi>/notgood_snapshots/` selama mode kualitas aktif dan `--no-notgood-snapshot` tidak diberikan.
-- Snapshot berisi frame asli, bounding box merah, ID botol, confidence, dan waktu.
+- **Mode label (dipakai oleh kedua skrip PowerShell):** botol dinilai `GOOD`
+  bila label terlihat pada minimal `--label-min-frames` frame (default 2) di
+  dalam jendela `--label-window` frame terakhir (default 30). Bila tidak,
+  `NOTGOOD`.
+- **Mode kelas:** botol dinilai dari akumulasi confidence kelas NOTGOOD
+  (`--ng-classes` / `--ng-names`) dengan bobot `--ng-weight`.
+- `--verdict-delay` menunda vonis beberapa frame setelah botol melewati garis
+  agar bukti label lebih lengkap.
+- Snapshot bukti NOTGOOD otomatis disimpan ke `<folder sesi>/notgood_snapshots/`
+  selama mode kualitas aktif dan `--no-notgood-snapshot` tidak diberikan.
+- Snapshot berisi frame asli, bounding box merah, ID botol, confidence, dan
+  waktu.
 
-**Operasional**
+#### Operasional
 
 - Folder sesi otomatis: `outputs/run_YYYYmmdd_HHMMSS/`.
-- Artefak sesi: `events.csv`, `summary.txt`, `state.json`, `annotated.mp4` (jika `--save`), `snap_XXX.jpg` (hotkey `s`), dan `notgood_snapshots/`.
+- Artefak sesi: `events.csv`, `summary.txt`, `state.json`, `annotated.mp4` (jika
+  `--save`), `snap_XXX.jpg` (hotkey `s`), dan `notgood_snapshots/`.
 - HUD menampilkan total, in/out, FPS, latensi, GOOD, dan NOTGOOD.
 - Hotkey saat `--show`: `q` atau `Esc` berhenti, `s` menyimpan snapshot frame.
 - Pemilih garis interaktif dengan `--pick-line`.
-- MQTT non-blocking dengan auto-reconnect, antrean payload maksimum 200, dan opsi mencetak payload ke konsol.
-- Konfigurasi operasional default dibaca dari `vision_config.json`; argumen CLI menimpa nilai konfigurasi.
+- MQTT non-blocking dengan auto-reconnect, antrean payload maksimum 200, dan
+  opsi mencetak payload ke konsol.
+- Konfigurasi operasional default dibaca dari `vision_config.json`; argumen CLI
+  menimpa nilai konfigurasi.
 
-**Artefak sesi**
+#### Artefak sesi
 
 | File | Isi |
-|---|---|
+| --- | --- |
 | `events.csv` | Satu baris per botol yang dihitung. Header: `timestamp_iso,waktu_video_detik,frame,id,arah,total,cx,cy,conf,fps,kelas`. |
 | `summary.txt` | Ringkasan durasi, sumber, model, device, garis, FPS, latensi, total, kualitas, bukti NG, dan hitungan per menit. |
 | `state.json` | Snapshot status: `total`, `in_count`, `out_count`, `good`, `notgood`, `rate_per_min`, `frames`, `updated`, `mqtt_connected`, `final`. Ditulis setiap 5 detik dan saat sesi berakhir. |
@@ -157,28 +193,45 @@ sequenceDiagram
 ### C.2 Backend Bridge — `bridge/bridge.js`
 
 - Berlangganan MQTT dengan topik default `vision/+/count`.
-- Auto-reconnect MQTT (`reconnectPeriod: 5000`, `connectTimeout: 10000`) dan subscribe ulang setiap kali koneksi terbentuk.
-- Normalisasi payload: nama field alternatif, timestamp epoch/ISO, dan variasi verdict (`OK`, `PASS`, `NG`, `DEFECT`, dan lain-lain) menjadi `GOOD` / `NOTGOOD`.
-- Penurunan `total_count` dari `good_count + notgood_count` bila total tidak dikirim.
+- Auto-reconnect MQTT (`reconnectPeriod: 5000`, `connectTimeout: 10000`) dan
+  subscribe ulang setiap kali koneksi terbentuk.
+- Normalisasi payload: nama field alternatif, timestamp epoch/ISO, dan variasi
+  verdict (`OK`, `PASS`, `NG`, `DEFECT`, dan lain-lain) menjadi `GOOD` /
+  `NOTGOOD`.
+- Penurunan `total_count` dari `good_count + notgood_count` bila total tidak
+  dikirim.
 - Mode penyimpanan ganda:
-  - **JSON (default):** buffer in-memory + `bridge/data_log.json`, flush setiap `FLUSH_INTERVAL_MS` (default 2000 ms) hanya saat ada perubahan.
-  - **PostgreSQL:** insert per payload ke tabel `production_logs`, migrasi skema idempoten saat start, dan memuat maksimum `MAX_BUFFER_ENTRIES` entri terbaru ke buffer.
-- Penulisan file JSON atomik: tulis ke `data_log.json.tmp`, lalu `rename` ke `data_log.json`.
-- Proteksi file korup: bila `data_log.json` bukan JSON valid, file dipindahkan menjadi `data_log.json.corrupt-<epoch>` dan bridge mulai dengan buffer kosong.
-- Backup otomatis **sebelum reset penuh** dalam mode JSON: `data_log.backup-<timestamp>.json`. Reset per perangkat tidak membuat backup.
+  - **JSON (default):** buffer in-memory + `bridge/data_log.json`, flush setiap
+    `FLUSH_INTERVAL_MS` (default 2000 ms) hanya saat ada perubahan.
+  - **PostgreSQL:** insert per payload ke tabel `production_logs`, migrasi skema
+    idempoten saat start, dan memuat maksimum `MAX_BUFFER_ENTRIES` entri terbaru
+    ke buffer.
+- Penulisan file JSON atomik: tulis ke `data_log.json.tmp`, lalu `rename` ke
+  `data_log.json`.
+- Proteksi file korup: bila `data_log.json` bukan JSON valid, file dipindahkan
+  menjadi `data_log.json.corrupt-<epoch>` dan bridge mulai dengan buffer kosong.
+- Backup otomatis **sebelum reset penuh** dalam mode JSON:
+  `data_log.backup-<timestamp>.json`. Reset per perangkat tidak membuat backup.
 - REST API untuk logs, summary/stats, export CSV, dan reset.
 - SSE untuk update real-time, status MQTT, reset, dan heartbeat.
-- Perhitungan turunan: laju per menit, yield rate, defect rate, tren per menit, dan agregasi multi-perangkat.
-- Graceful shutdown pada `SIGINT`/`SIGTERM`: menyimpan buffer JSON yang belum ditulis, menutup MQTT, HTTP server, dan pool PostgreSQL.
+- Perhitungan turunan: laju per menit, yield rate, defect rate, tren per menit,
+  dan agregasi multi-perangkat.
+- Graceful shutdown pada `SIGINT`/`SIGTERM`: menyimpan buffer JSON yang belum
+  ditulis, menutup MQTT, HTTP server, dan pool PostgreSQL.
 
 ### C.3 Frontend Dashboard — `dashboard/`
 
-- KPI: total produksi, in/out, GOOD, NOTGOOD, yield, defect, throughput botol/menit, FPS, dan latensi.
-- Grafik tren GOOD vs NOTGOOD per menit untuk rentang 15, 30, 60, atau 120 menit.
+- KPI: total produksi, in/out, GOOD, NOTGOOD, yield, defect, throughput
+  botol/menit, FPS, dan latensi.
+- Grafik tren GOOD vs NOTGOOD per menit untuk rentang 15, 30, 60, atau 120
+  menit.
 - Panel rasio kualitas kumulatif GOOD/NOTGOOD.
-- Tabel log deteksi maksimum 200 baris terakhir dari bridge, filter `Semua` / `GOOD` / `NOTGOOD`, pagination 25 baris, dan tombol muat lebih banyak.
-- Pemilih perangkat: `Auto (aktif terakhir)`, `Semua perangkat`, atau perangkat tertentu.
-- Status koneksi: `Connecting`, `Live` (SSE aktif), `Polling` (API terjangkau tetapi SSE belum aktif), `Offline`.
+- Tabel log deteksi maksimum 200 baris terakhir dari bridge, filter `Semua` /
+  `GOOD` / `NOTGOOD`, pagination 25 baris, dan tombol muat lebih banyak.
+- Pemilih perangkat: `Auto (aktif terakhir)`, `Semua perangkat`, atau perangkat
+  tertentu.
+- Status koneksi: `Connecting`, `Live` (SSE aktif), `Polling` (API terjangkau
+  tetapi SSE belum aktif), `Offline`.
 - Ekspor CSV melalui bridge.
 - Dialog konfirmasi reset data.
 - Polling 5 detik sebagai fallback bila SSE tidak tersedia.
@@ -186,27 +239,39 @@ sequenceDiagram
 
 ### C.4 Infrastruktur Docker (opsional)
 
-- `docker/docker-compose.yml` hanya mendefinisikan **Mosquitto** dan **PostgreSQL**.
+- `docker/docker-compose.yml` hanya mendefinisikan **Mosquitto** dan
+  **PostgreSQL**.
 - Tidak ada container untuk bridge, dashboard, atau Edge Vision.
 - Mosquitto mengekspos port `1883` (MQTT) dan `9001` (WebSocket MQTT).
-- PostgreSQL mengekspos port `5432` dan memuat `init.sql` saat volume database baru dibuat.
+- PostgreSQL mengekspos port `5432` dan memuat `init.sql` saat volume database
+  baru dibuat.
 
 ### C.5 Batasan yang perlu diketahui
 
-- Tidak ada autentikasi pada REST API maupun dashboard. Siapa pun yang dapat menjangkau port `3001` dapat membaca, mengekspor, atau mereset data.
-- MQTT memakai `allow_anonymous true`; tidak ada TLS, username, atau password pada konfigurasi repo.
-- Dashboard hanya menampilkan data yang masih berada di buffer bridge (maksimum `MAX_BUFFER_ENTRIES`, default 5000). Walaupun PostgreSQL menyimpan lebih banyak, API memuat maksimum 5000 entri terbaru saat start.
-- Snapshot NOTGOOD disimpan di laptop Edge Vision dan **tidak** diunggah ke bridge, database, atau dashboard.
-- Tidak ada retensi otomatis, rotasi log, atau backup berkala pada kedua mode penyimpanan (JSON maupun PostgreSQL).
+- Tidak ada autentikasi pada REST API maupun dashboard. Siapa pun yang dapat
+  menjangkau port `3001` dapat membaca, mengekspor, atau mereset data.
+- MQTT memakai `allow_anonymous true`; tidak ada TLS, username, atau password
+  pada konfigurasi repo.
+- Dashboard hanya menampilkan data yang masih berada di buffer bridge (maksimum
+  `MAX_BUFFER_ENTRIES`, default 5000). Walaupun PostgreSQL menyimpan lebih
+  banyak, API memuat maksimum 5000 entri terbaru saat start.
+- Snapshot NOTGOOD disimpan di laptop Edge Vision dan **tidak** diunggah ke
+  bridge, database, atau dashboard.
+- Tidak ada retensi otomatis, rotasi log, atau backup berkala pada kedua mode
+  penyimpanan (JSON maupun PostgreSQL).
 - Tidak ada mekanisme multi-broker atau failover broker.
-- Reset dari dashboard tidak mereset penghitung internal Edge Vision; lihat bagian I.6.
-- Kualitas deteksi bergantung pada model, pencahayaan, sudut kamera, dan tuning garis/ROI. Parameter default bukan jaminan untuk semua lini.
+- Reset dari dashboard tidak mereset penghitung internal Edge Vision; lihat
+  bagian I.6.
+- Kualitas deteksi bergantung pada model, pencahayaan, sudut kamera, dan tuning
+  garis/ROI. Parameter default bukan jaminan untuk semua lini.
 
 ---
 
 ## D. Struktur Direktori
 
-Struktur berikut adalah hasil inspeksi repositori. Entri bertanda *(runtime/generated)* dibuat saat sistem berjalan dan tidak selalu ada di repositori bersih.
+Struktur berikut adalah hasil inspeksi repositori. Entri bertanda
+*(runtime/generated)* dibuat saat sistem berjalan dan tidak selalu ada di
+repositori bersih.
 
 ```text
 Kameravision/
@@ -281,19 +346,21 @@ outputs/
 Contoh topologi dua laptop pada jaringan Wi-Fi/LAN yang sama:
 
 | Perangkat | Peran | Alamat contoh |
-|---|---|---|
+| --- | --- | --- |
 | Laptop Edge Vision | Menjalankan Python + kamera | `192.168.232.150` |
 | Laptop Server/Monitoring | Menjalankan Mosquitto, bridge, dashboard | `192.168.232.196` |
 
 | Port | Protokol | Layanan | Diakses oleh |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `1883` | TCP MQTT | Mosquitto | Edge Vision dan bridge |
 | `9001` | TCP WebSocket MQTT | Mosquitto (konfigurasi Docker) | Opsional; tidak dipakai dashboard |
 | `3001` | HTTP + SSE | `bridge/bridge.js` | Browser dashboard |
 | `5173` | HTTP | Vite dev server | Browser operator |
 | `5432` | TCP PostgreSQL | PostgreSQL (opsional) | Bridge bila `USE_DATABASE=true` |
 
-IP broker yang dipakai Edge Vision adalah **IP laptop Server**, bukan `localhost`, karena Edge Vision berjalan di perangkat lain. Nilai default di repo adalah `192.168.232.196`; ganti sesuai jaringan aktual.
+IP broker yang dipakai Edge Vision adalah **IP laptop Server**, bukan
+`localhost`, karena Edge Vision berjalan di perangkat lain. Nilai default di
+repo adalah `192.168.232.196`; ganti sesuai jaringan aktual.
 
 Cek IP laptop Server:
 
@@ -305,7 +372,7 @@ Get-NetIPAddress -AddressFamily IPv4 `
 
 ### E.2 Laptop Edge Vision
 
-**Prasyarat**
+#### Prasyarat Edge Vision
 
 - Windows 10/11 64-bit.
 - Python 3.9 atau lebih baru, sesuai dukungan versi OpenVINO yang dipasang.
@@ -313,13 +380,13 @@ Get-NetIPAddress -AddressFamily IPv4 `
 - Akses jaringan ke IP broker pada port `1883`.
 - Untuk mode `--show` atau `--pick-line`, lingkungan Windows dengan GUI OpenCV.
 
-**1. Buka PowerShell di root repositori**
+#### Langkah 1: Buka PowerShell di root repositori
 
 ```powershell
 Set-Location "D:\Kerja\Kameravision"
 ```
 
-**2. Buat dan aktifkan virtual environment**
+#### Langkah 2: Buat dan aktifkan virtual environment
 
 ```powershell
 py -m venv venv
@@ -329,16 +396,18 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 
 Jika `py` tidak tersedia, gunakan `python -m venv venv`.
 
-**3. Perbarui pip dan instal dependensi**
+#### Langkah 3: Perbarui pip dan instal dependensi
 
 ```powershell
 python -m pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
-Dependensi yang dipasang: `openvino>=2024.0`, `opencv-python>=4.8.0`, `numpy>=1.24`, `paho-mqtt>=1.6`, `PyYAML>=6.0`, `scipy>=1.10`, dan `requests>=2.28`.
+Dependensi yang dipasang: `openvino>=2024.0`, `opencv-python>=4.8.0`,
+`numpy>=1.24`, `paho-mqtt>=1.6`, `PyYAML>=6.0`, `scipy>=1.10`, dan
+`requests>=2.28`.
 
-**4. Siapkan model**
+#### Langkah 4: Siapkan model
 
 Folder model sudah tersedia:
 
@@ -349,16 +418,18 @@ best2_openvino_model/
 └── metadata.yaml
 ```
 
-Model yang disertakan adalah **Ultralytics YOLO26n-seg**, task `segment`, input `640x640`, dengan nama kelas:
+Model yang disertakan adalah **Ultralytics YOLO26n-seg**, task `segment`, input
+`640x640`, dengan nama kelas:
 
 | ID | Nama |
-|---|---|
+| --- | --- |
 | `0` | `botol` |
 | `1` | `label` |
 
-`metadata.yaml` diperlukan karena skrip PowerShell memakai nama kelas `botol` dan `label`. Bila metadata tidak ada, resolusi nama kelas akan gagal.
+`metadata.yaml` diperlukan karena skrip PowerShell memakai nama kelas `botol`
+dan `label`. Bila metadata tidak ada, resolusi nama kelas akan gagal.
 
-**5. Sesuaikan `vision_config.json`**
+#### Langkah 5: Sesuaikan `vision_config.json`
 
 Minimal ubah `mqtt_broker` ke IP laptop Server:
 
@@ -373,7 +444,7 @@ Minimal ubah `mqtt_broker` ke IP laptop Server:
 }
 ```
 
-**6. Verifikasi instalasi**
+#### Langkah 6: Verifikasi instalasi
 
 ```powershell
 python -c "import cv2, openvino, paho.mqtt, yaml; print('OK', openvino.__version__)"
@@ -381,7 +452,7 @@ python -c "import cv2, openvino, paho.mqtt, yaml; print('OK', openvino.__version
 
 ### E.3 Laptop Server/Monitoring
 
-**Prasyarat**
+#### Prasyarat Server
 
 - Windows 10/11 64-bit.
 - Node.js 18+ dan npm (disarankan Node.js LTS).
@@ -405,7 +476,10 @@ protocol mqtt
 allow_anonymous true
 ```
 
-`listener 1883 0.0.0.0` membuat broker mendengarkan di seluruh interface IPv4. File `docker/mosquitto.conf` di repo memakai `listener 1883` (tanpa alamat eksplisit); Mosquitto mengikat seluruh interface secara default. Untuk kebutuhan eksplisit `0.0.0.0`, gunakan bentuk di atas pada instalasi native.
+`listener 1883 0.0.0.0` membuat broker mendengarkan di seluruh interface IPv4.
+File `docker/mosquitto.conf` di repo memakai `listener 1883` (tanpa alamat
+eksplisit); Mosquitto mengikat seluruh interface secara default. Untuk kebutuhan
+eksplisit `0.0.0.0`, gunakan bentuk di atas pada instalasi native.
 
 Jalankan sebagai service:
 
@@ -434,7 +508,8 @@ Get-NetTCPConnection -LocalPort 1883 -State Listen
 Test-NetConnection -ComputerName 192.168.232.196 -Port 1883
 ```
 
-> `Test-NetConnection` dijalankan dari laptop Edge untuk menguji jalur jaringan, bukan hanya listener lokal.
+> `Test-NetConnection` dijalankan dari laptop Edge untuk menguji jalur jaringan,
+> bukan hanya listener lokal.
 
 #### E.3.2 Backend Bridge
 
@@ -446,7 +521,10 @@ npm install
 npm start
 ```
 
-`npm start` menjalankan `node bridge.js`. Port default adalah `3001`. Server memanggil `httpServer.listen(API_PORT)` tanpa host, sehingga menerima koneksi pada seluruh interface jaringan; Windows Firewall tetap harus mengizinkan port tersebut.
+`npm start` menjalankan `node bridge.js`. Port default adalah `3001`. Server
+memanggil `httpServer.listen(API_PORT)` tanpa host, sehingga menerima koneksi
+pada seluruh interface jaringan; Windows Firewall tetap harus mengizinkan port
+tersebut.
 
 Konfigurasi minimum agar bridge membaca topik dari Edge pada broker yang sama:
 
@@ -455,7 +533,8 @@ MQTT_URL=mqtt://localhost:1883
 MQTT_TOPIC=vision/+/count
 ```
 
-Bila broker berada di mesin lain, ganti `MQTT_URL` menjadi `mqtt://192.168.232.196:1883`.
+Bila broker berada di mesin lain, ganti `MQTT_URL` menjadi
+`mqtt://192.168.232.196:1883`.
 
 Verifikasi:
 
@@ -471,7 +550,8 @@ npm install
 npm run dev
 ```
 
-Default Vite berjalan di `http://localhost:5173`. Jika dashboard harus dibuka dari komputer lain, jalankan dengan host terbuka:
+Default Vite berjalan di `http://localhost:5173`. Jika dashboard harus dibuka
+dari komputer lain, jalankan dengan host terbuka:
 
 ```powershell
 npm run dev -- --host 0.0.0.0
@@ -479,7 +559,8 @@ npm run dev -- --host 0.0.0.0
 
 Lalu akses `http://192.168.232.196:5173` dari browser operator.
 
-Jika bridge tidak berada di `localhost` dari sudut pandang browser, buat `dashboard/.env.local`:
+Jika bridge tidak berada di `localhost` dari sudut pandang browser, buat
+`dashboard/.env.local`:
 
 ```dotenv
 VITE_API_URL=http://192.168.232.196:3001
@@ -509,7 +590,7 @@ docker compose ps
 Layanan yang dibuat:
 
 | Service | Image | Port host | Keterangan |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `mqtt` | `eclipse-mosquitto:2` | `1883`, `9001` | Memakai `./mosquitto.conf` |
 | `db` | `postgres:15-alpine` | `5432` | User `admin`, password `password`, database `pabrik_infus`, init `./init.sql` |
 
@@ -524,7 +605,9 @@ DB_PASSWORD=password
 DB_PORT=5432
 ```
 
-Jalankan bridge dari folder `bridge/` seperti biasa. `init.sql` hanya dijalankan otomatis saat volume database pertama kali dibuat; migrasi tambahan tetap dilakukan oleh bridge saat start.
+Jalankan bridge dari folder `bridge/` seperti biasa. `init.sql` hanya dijalankan
+otomatis saat volume database pertama kali dibuat; migrasi tambahan tetap
+dilakukan oleh bridge saat start.
 
 Perintah operasional Docker:
 
@@ -534,12 +617,13 @@ docker compose logs -f db
 docker compose down
 ```
 
-> Kredensial di `docker-compose.yml` adalah nilai pengembangan. Ganti untuk lingkungan produksi.
+> Kredensial di `docker-compose.yml` adalah nilai pengembangan. Ganti untuk
+> lingkungan produksi.
 
 ### E.4 Komunikasi antarperangkat
 
 | Jalur | Protokol/Port | Konfigurasi |
-|---|---|---|
+| --- | --- | --- |
 | Edge Vision → Mosquitto | MQTT TCP `1883` | `vision_config.json` → `mqtt_broker`, `mqtt_port` |
 | Bridge → Mosquitto | MQTT TCP `1883` | `bridge/.env` → `MQTT_URL` |
 | Browser → Bridge | HTTP/SSE `3001` | `VITE_API_URL` atau default `http://localhost:3001` |
@@ -549,7 +633,8 @@ docker compose down
 Pastikan:
 
 1. Kedua laptop berada di subnet yang dapat saling menjangkau.
-2. Firewall laptop Server mengizinkan inbound `1883`, `3001`, dan `5173` sesuai kebutuhan.
+2. Firewall laptop Server mengizinkan inbound `1883`, `3001`, dan `5173` sesuai
+   kebutuhan.
 3. IP laptop Server tidak berubah. Gunakan DHCP reservation atau IP statis.
 4. `MQTT_URL` di bridge menunjuk broker yang benar.
 5. `mqtt_broker` di Edge menunjuk IP laptop Server, bukan `localhost`.
@@ -560,10 +645,12 @@ Pastikan:
 
 ### F.1 `vision_config.json`
 
-File dibaca dari lokasi yang sama dengan `count_openvino_v2_quality.py` secara default. Path lain dapat diberikan melalui `--config`. Nilai yang tidak ada memakai `DEFAULT_CONFIG` di dalam kode. File boleh memakai UTF-8 dengan BOM.
+File dibaca dari lokasi yang sama dengan `count_openvino_v2_quality.py` secara
+default. Path lain dapat diberikan melalui `--config`. Nilai yang tidak ada
+memakai `DEFAULT_CONFIG` di dalam kode. File boleh memakai UTF-8 dengan BOM.
 
 | Key | Tipe | Default kode | Nilai di repo | Fungsi dan pengaruh |
-|---|---|---:|---:|---|
+| --- | --- | ---: | ---: | --- |
 | `mqtt_broker` | string | `192.168.232.196` | `192.168.232.196` | Alamat broker MQTT. String kosong menonaktifkan MQTT. |
 | `mqtt_port` | integer | `1883` | `1883` | Port TCP broker MQTT. |
 | `mqtt_topic` | string | `vision/botol/count` | `vision/botol/count` | Topik publikasi payload per botol. Harus cocok dengan wildcard bridge `vision/+/count`. |
@@ -571,7 +658,8 @@ File dibaca dari lokasi yang sama dengan `count_openvino_v2_quality.py` secara d
 | `direction` | string | `out` | `out` | Arah yang dihitung: `any`, `in`, atau `out`. Dengan `out`, hanya penyeberangan keluar yang menambah hitungan. |
 | `verdict_delay` | integer | `3` | `3` | Jumlah frame penundaan vonis kualitas setelah botol melewati garis. `0` berarti vonis langsung. |
 
-Contoh konfigurasi untuk lini dengan garis horizontal di tengah dan hitung dua arah:
+Contoh konfigurasi untuk lini dengan garis horizontal di tengah dan hitung dua
+arah:
 
 ```json
 {
@@ -584,11 +672,13 @@ Contoh konfigurasi untuk lini dengan garis horizontal di tengah dan hitung dua a
 }
 ```
 
-Konfigurasi ini hanya memengaruhi Edge Vision. Bridge membaca topik melalui `MQTT_TOPIC`, bukan dari file ini.
+Konfigurasi ini hanya memengaruhi Edge Vision. Bridge membaca topik melalui
+`MQTT_TOPIC`, bukan dari file ini.
 
 ### F.2 Argumen `run_video_test.ps1`
 
-Skrip berpindah ke folder root repositori, memilih `venv\Scripts\python.exe` bila ada (atau `python`), lalu menjalankan:
+Skrip berpindah ke folder root repositori, memilih `venv\Scripts\python.exe`
+bila ada (atau `python`), lalu menjalankan:
 
 ```text
 count_openvino_v2_quality.py --model <Model> --source <Source> --device <Device>
@@ -596,7 +686,7 @@ count_openvino_v2_quality.py --model <Model> --source <Source> --device <Device>
 ```
 
 | Parameter | Tipe | Default | Fungsi |
-|---|---|---:|---|
+| --- | --- | ---: | --- |
 | `-Model` | string | `best2_openvino_model` | Folder model OpenVINO atau file `.xml`. |
 | `-Source` | string | `konveyor_sample.mp4` | Path file video. File default **tidak disertakan** di repo; sediakan sendiri atau berikan path lain. |
 | `-Device` | string | `AUTO` | Perangkat OpenVINO: `AUTO`, `GPU`, `CPU`, `NPU`. |
@@ -610,7 +700,12 @@ count_openvino_v2_quality.py --model <Model> --source <Source> --device <Device>
 | `-NoNotgoodSnapshot` | switch | mati | Menonaktifkan snapshot NOTGOOD. |
 | `-MqttPrintPayload` | switch | mati | Mencetak payload JSON ke konsol. |
 
-> Catatan: nilai default `$Line`, `$Direction`, dan `$VerdictDelay` di blok `param` hanya dipakai bila operator menyebut parameter tersebut. Tanpa parameter, nilai efektif berasal dari `vision_config.json`. Skrip selalu menambahkan `--bottle-class botol --label-class label --one-way`. Karena itu, mode kelas (`--ng-*`) tidak dapat dipilih melalui skrip PowerShell; jalankan Python langsung untuk mode tersebut.
+> Catatan: nilai default `$Line`, `$Direction`, dan `$VerdictDelay` di blok
+> `param` hanya dipakai bila operator menyebut parameter tersebut. Tanpa
+> parameter, nilai efektif berasal dari `vision_config.json`. Skrip selalu
+> menambahkan `--bottle-class botol --label-class label --one-way`. Karena itu,
+> mode kelas (`--ng-*`) tidak dapat dipilih melalui skrip PowerShell; jalankan
+> Python langsung untuk mode tersebut.
 
 Contoh:
 
@@ -632,7 +727,7 @@ count_openvino_v2_quality.py --model <Model> --source <Source> --device <Device>
 ```
 
 | Parameter | Tipe | Default | Fungsi |
-|---|---|---:|---|
+| --- | --- | ---: | --- |
 | `-Source` | string | `0` | Indeks kamera (`0`, `1`, …) atau URL stream. |
 | `-Model` | string | `best2_openvino_model` | Folder model atau file `.xml`. |
 | `-Device` | string | `AUTO` | Perangkat OpenVINO. |
@@ -649,7 +744,9 @@ count_openvino_v2_quality.py --model <Model> --source <Source> --device <Device>
 | `-NoNotgoodSnapshot` | switch | mati | Nonaktifkan snapshot NOTGOOD. |
 | `-MqttPrintPayload` | switch | mati | Cetak payload MQTT ke konsol. |
 
-`-Width`, `-Height`, dan `-Fps` hanya diterapkan untuk sumber USB (bukan URL) dan tidak berlaku jika `--no-cam-tuning` dipakai langsung pada Python. Pengaturan `CAP_PROP_BUFFERSIZE=1` juga diterapkan pada sumber live.
+`-Width`, `-Height`, dan `-Fps` hanya diterapkan untuk sumber USB (bukan URL)
+dan tidak berlaku jika `--no-cam-tuning` dipakai langsung pada Python.
+Pengaturan `CAP_PROP_BUFFERSIZE=1` juga diterapkan pada sumber live.
 
 Contoh:
 
@@ -667,7 +764,7 @@ Tabel berikut mencakup seluruh argumen yang didefinisikan di `parse_args()`.
 #### Umum dan model
 
 | Argumen | Default | Fungsi |
-|---|---|---|
+| --- | --- | --- |
 | `--config` | `<folder skrip>/vision_config.json` | File konfigurasi default. |
 | `--model` | wajib | Folder `*_openvino_model` atau file `.xml`. |
 | `--source` | wajib | Path video, indeks kamera (`0`), atau URL stream. |
@@ -681,7 +778,7 @@ Tabel berikut mencakup seluruh argumen yang didefinisikan di `parse_args()`.
 #### Deteksi dan tracking
 
 | Argumen | Default | Fungsi |
-|---|---|---|
+| --- | --- | --- |
 | `--conf` | `0.35` | Ambang confidence deteksi tinggi; juga `conf_high` tracker. |
 | `--conf-low` | `0.15` | Ambang confidence rendah untuk tahap kedua tracker; `0` menonaktifkan tahap kedua. |
 | `--iou` | `0.5` | Ambang IoU NMS untuk model non-end-to-end. |
@@ -700,7 +797,7 @@ Tabel berikut mencakup seluruh argumen yang didefinisikan di `parse_args()`.
 #### Garis dan counting
 
 | Argumen | Default | Fungsi |
-|---|---|---|
+| --- | --- | --- |
 | `--line` | dari config (`0.6,0,0.6,1`) | Garis `x1,y1,x2,y2` relatif atau piksel. |
 | `--pick-line` | mati | Pilih garis dengan klik dua titik pada frame. |
 | `--direction` | dari config (`out`) | `any`, `in`, atau `out`. |
@@ -710,7 +807,7 @@ Tabel berikut mencakup seluruh argumen yang didefinisikan di `parse_args()`.
 #### Sumber kamera dan output
 
 | Argumen | Default | Fungsi |
-|---|---|---|
+| --- | --- | --- |
 | `--cam-width` | `640` | Lebar kamera USB yang diminta. |
 | `--cam-height` | `480` | Tinggi kamera USB yang diminta. |
 | `--cam-fps` | `30` | FPS kamera USB yang diminta. |
@@ -723,7 +820,7 @@ Tabel berikut mencakup seluruh argumen yang didefinisikan di `parse_args()`.
 #### MQTT
 
 | Argumen | Default | Fungsi |
-|---|---|---|
+| --- | --- | --- |
 | `--mqtt-broker` | dari config | Alamat broker; string kosong menonaktifkan MQTT. |
 | `--mqtt-port` | dari config (`1883`) | Port broker. |
 | `--mqtt-topic` | dari config (`vision/botol/count`) | Topik publikasi. |
@@ -734,7 +831,7 @@ Tabel berikut mencakup seluruh argumen yang didefinisikan di `parse_args()`.
 #### Kualitas mode label
 
 | Argumen | Default | Fungsi |
-|---|---|---|
+| --- | --- | --- |
 | `--bottle-class` | tidak ada | Nama atau ID kelas botol, mis. `botol`. Wajib bersama `--label-class`. |
 | `--label-class` | tidak ada | Nama atau ID kelas label, mis. `label`. Wajib bersama `--bottle-class`. |
 | `--label-min-frames` | `2` | Minimal jumlah frame berlabel agar `GOOD`. |
@@ -747,21 +844,28 @@ Tabel berikut mencakup seluruh argumen yang didefinisikan di `parse_args()`.
 #### Kualitas mode kelas
 
 | Argumen | Default | Fungsi |
-|---|---|---|
+| --- | --- | --- |
 | `--ng-classes` | `[]` | Daftar ID kelas NOTGOOD. |
 | `--ng-names` | `[]` | Daftar nama kelas NOTGOOD, mis. `notgood`. |
 | `--ng-weight` | `1.0` | Pengali suara NOTGOOD; lebih dari 1 membuat vonis lebih sensitif. |
 
-Mode label dan mode kelas tidak boleh dicampur. Jika `--label-class` atau `--bottle-class` diberikan, keduanya wajib ada. Jika `--ng-*` juga diberikan, program berhenti dengan pesan kesalahan.
+Mode label dan mode kelas tidak boleh dicampur. Jika `--label-class` atau
+`--bottle-class` diberikan, keduanya wajib ada. Jika `--ng-*` juga diberikan,
+program berhenti dengan pesan kesalahan.
 
-> **Catatan multi-kamera:** `--device-id` default `cam_01`. Kedua skrip PowerShell tidak mengekspos `-DeviceId`, `-MqttBroker`, `-MqttPort`, atau `-MqttTopic`. Broker/port/topik diatur melalui `vision_config.json`; untuk memberi ID unik per kamera, jalankan Python langsung dengan `--device-id`, misalnya `--device-id cam_02`.
+> **Catatan multi-kamera:** `--device-id` default `cam_01`. Kedua skrip
+> PowerShell tidak mengekspos `-DeviceId`, `-MqttBroker`, `-MqttPort`, atau
+> `-MqttTopic`. Broker/port/topik diatur melalui `vision_config.json`; untuk
+> memberi ID unik per kamera, jalankan Python langsung dengan `--device-id`,
+> misalnya `--device-id cam_02`.
 
 ### F.5 Environment variable bridge (`bridge/.env.example`)
 
-Semua variabel bersifat opsional karena memiliki default di `bridge.js`. File `.env` dibaca dari direktori kerja `bridge/`.
+Semua variabel bersifat opsional karena memiliki default di `bridge.js`. File
+`.env` dibaca dari direktori kerja `bridge/`.
 
 | Variabel | Default kode | Nilai contoh | Wajib | Fungsi |
-|---|---|---:|---|---|
+| --- | --- | ---: | --- | --- |
 | `USE_DATABASE` | `false` | `false` | Tidak | `true` mengaktifkan PostgreSQL; `false` memakai buffer JSON. Nilai truthy: `1`, `true`, `yes`, `on`. |
 | `PORT` | `3001` | `3001` | Tidak | Port HTTP API/SSE. |
 | `CORS_ORIGIN` | `*` | `*` | Tidak | Nilai header `Access-Control-Allow-Origin`. |
@@ -775,17 +879,18 @@ Semua variabel bersifat opsional karena memiliki default di `bridge.js`. File `.
 | `MAX_BUFFER_ENTRIES` | `5000` | `5000` | Tidak | Maksimum entri in-memory dan maksimum baris yang dimuat/diekspor. |
 | `FLUSH_INTERVAL_MS` | `2000` | `2000` | Tidak | Interval flush `data_log.json` dalam milidetik (hanya mode JSON). |
 
-\* Wajib secara praktik bila `USE_DATABASE=true` dan nilainya berbeda dari default.
+\* Wajib secara praktik bila `USE_DATABASE=true` dan nilainya berbeda dari
+default.
 
 Variabel frontend:
 
 | Variabel | Default | Fungsi |
-|---|---|---|
+| --- | --- | --- |
 | `VITE_API_URL` | `http://localhost:3001` | Base URL bridge API. Dibaca saat dev server/build Vite. |
 
 ### F.6 Konfigurasi MQTT, database, snapshot, dan jaringan
 
-**MQTT**
+#### Konfigurasi MQTT
 
 - Edge: `mqtt_broker`, `mqtt_port`, `mqtt_topic` di `vision_config.json`.
 - Bridge: `MQTT_URL`, `MQTT_TOPIC`.
@@ -795,15 +900,18 @@ Variabel frontend:
 - `retain`: tidak di-set, sehingga default `false`.
 - Broker repo: anonymous, tanpa TLS.
 
-**Database**
+#### Konfigurasi database
 
 - Aktif hanya bila `USE_DATABASE=true`.
 - Tabel: `production_logs`.
-- Kolom: `id`, `timestamp`, `device_id`, `total_count`, `in_count`, `out_count`, `good_count`, `notgood_count`, `verdict`, `bottle_id`, `rate_per_min`, `session_id`, `fps`, `latency_ms`.
-- Bridge menjalankan migrasi `CREATE TABLE IF NOT EXISTS`, `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`, dan pembuatan index saat start.
+- Kolom: `id`, `timestamp`, `device_id`, `total_count`, `in_count`, `out_count`,
+  `good_count`, `notgood_count`, `verdict`, `bottle_id`, `rate_per_min`,
+  `session_id`, `fps`, `latency_ms`.
+- Bridge menjalankan migrasi `CREATE TABLE IF NOT EXISTS`,
+  `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`, dan pembuatan index saat start.
 - `init.sql` hanya dijalankan PostgreSQL saat inisialisasi volume baru.
 
-**Snapshot**
+#### Konfigurasi snapshot
 
 - Aktif secara default.
 - Lokasi: `<out-dir>/run_<timestamp>/notgood_snapshots/`.
@@ -812,18 +920,21 @@ Variabel frontend:
 - Nonaktif dengan `--no-notgood-snapshot` atau switch `-NoNotgoodSnapshot`.
 - Hanya dibuat untuk vonis `NOTGOOD` saat mode kualitas aktif.
 
-**Jaringan**
+#### Konfigurasi jaringan
 
 - Edge harus dapat menjangkau IP broker pada port `1883`.
 - Browser harus dapat menjangkau bridge pada port `3001`.
-- Bila dashboard diakses dari perangkat lain, `VITE_API_URL` harus memakai IP server, bukan `localhost`.
+- Bila dashboard diakses dari perangkat lain, `VITE_API_URL` harus memakai IP
+  server, bukan `localhost`.
 - Vite dev perlu `--host 0.0.0.0` agar dapat diakses dari luar laptop server.
 
 ---
 
 ## G. Panduan Menjalankan Sistem
 
-Urutan startup yang disarankan: **Mosquitto → Bridge → Dashboard → Edge Vision**. Edge boleh dijalankan lebih dulu; publisher akan mencoba reconnect, tetapi data baru terlihat setelah broker dan bridge aktif.
+Urutan startup yang disarankan: **Mosquitto → Bridge → Dashboard → Edge
+Vision**. Edge boleh dijalankan lebih dulu; publisher akan mencoba reconnect,
+tetapi data baru terlihat setelah broker dan bridge aktif.
 
 ### G.1 Nyalakan Mosquitto MQTT Broker (Laptop Server)
 
@@ -908,10 +1019,12 @@ lalu buka `http://192.168.232.196:5173` dari laptop lain.
 Pastikan:
 
 - Header menampilkan `Live` bila SSE aktif, atau `Polling` bila hanya polling.
-- Indikator MQTT menunjukkan `MQTT Connected` setelah bridge terhubung ke broker.
+- Indikator MQTT menunjukkan `MQTT Connected` setelah bridge terhubung ke
+  broker.
 - Footer menampilkan mode storage (`JSON` atau `PostgreSQL`) dan jumlah entri.
 
-Jika dashboard menampilkan “Koneksi ke bridge API terputus”, periksa `VITE_API_URL`, port `3001`, firewall, dan apakah `node bridge.js` berjalan.
+Jika dashboard menampilkan “Koneksi ke bridge API terputus”, periksa
+`VITE_API_URL`, port `3001`, firewall, dan apakah `node bridge.js` berjalan.
 
 ### G.4 Jalankan Edge Vision mode uji video (Laptop Edge)
 
@@ -944,7 +1057,8 @@ Log yang perlu diperiksa:
 [mqtt] terhubung, topik 'vision/botol/count'
 ```
 
-Saat selesai, folder `outputs/run_<timestamp>/` berisi `events.csv`, `summary.txt`, dan `state.json`.
+Saat selesai, folder `outputs/run_<timestamp>/` berisi `events.csv`,
+`summary.txt`, dan `state.json`.
 
 ### G.5 Jalankan Edge Vision mode kamera live (Laptop Edge)
 
@@ -987,10 +1101,12 @@ Saat berjalan:
    mosquitto_sub -h localhost -p 1883 -t "vision/#" -v
    ```
 
-2. Jalankan Edge Vision. Setiap botol yang melewati garis harus memunculkan satu baris JSON pada subscriber.
+2. Jalankan Edge Vision. Setiap botol yang melewati garis harus memunculkan satu
+   baris JSON pada subscriber.
 3. Buka dashboard. KPI, tren, dan tabel log harus bertambah.
 4. Periksa `outputs/run_<timestamp>/events.csv` pada laptop Edge.
-5. Periksa `bridge/data_log.json` (mode JSON) atau tabel `production_logs` (mode database).
+5. Periksa `bridge/data_log.json` (mode JSON) atau tabel `production_logs` (mode
+   database).
 
 Uji API langsung:
 
@@ -1006,7 +1122,7 @@ Invoke-RestMethod -Uri "http://localhost:3001/api/summary?minutes=30&limit=10" `
 ### H.1 MQTT
 
 | Item | Nilai aktual |
-|---|---|
+| --- | --- |
 | Broker | Ditentukan `mqtt_broker` (default `192.168.232.196`) |
 | Port | `1883` |
 | Topik publish Edge | `vision/botol/count` |
@@ -1018,7 +1134,8 @@ Invoke-RestMethod -Uri "http://localhost:3001/api/summary?minutes=30&limit=10" `
 
 #### H.1.1 Contoh payload
 
-Payload berikut dihasilkan oleh `mqtt_payload()` dan `finalize()` pada `count_openvino_v2_quality.py`:
+Payload berikut dihasilkan oleh `mqtt_payload()` dan `finalize()` pada
+`count_openvino_v2_quality.py`:
 
 ```json
 {
@@ -1059,7 +1176,7 @@ Contoh botol NOTGOOD:
 #### H.1.2 Field payload
 
 | Field | Tipe Python | Makna |
-|---|---|---|
+| --- | --- | --- |
 | `device_id` | string | ID perangkat dari `--device-id` (default `cam_01`). |
 | `total_count` | integer | Total botol yang sudah dihitung pada sesi Edge saat event dipublikasikan. |
 | `in_count` | integer | Jumlah botol arah masuk yang dihitung. |
@@ -1075,18 +1192,24 @@ Contoh botol NOTGOOD:
 
 Catatan:
 
-- `good_count` dan `notgood_count` adalah **nilai kumulatif sesi**, bukan jumlah pada event tersebut.
-- Bila mode kualitas tidak aktif, `verdict` bernilai `"UNKNOWN"` dan kedua counter kualitas tetap `0`.
-- `total_count` adalah total masuk + keluar yang dihitung, bergantung pada `direction`. Dengan `direction: "out"`, `in_count` dapat tetap `0`.
-- `bottle_id` berasal dari tracker dan dapat berubah bila track dihapus lalu dibuat ulang.
-- Timestamp Edge memakai offset `+07:00`. Bridge mengubahnya menjadi ISO UTC (`Z`) saat menyimpan dan menyajikan data.
+- `good_count` dan `notgood_count` adalah **nilai kumulatif sesi**, bukan jumlah
+  pada event tersebut.
+- Bila mode kualitas tidak aktif, `verdict` bernilai `"UNKNOWN"` dan kedua
+  counter kualitas tetap `0`.
+- `total_count` adalah total masuk + keluar yang dihitung, bergantung pada
+  `direction`. Dengan `direction: "out"`, `in_count` dapat tetap `0`.
+- `bottle_id` berasal dari tracker dan dapat berubah bila track dihapus lalu
+  dibuat ulang.
+- Timestamp Edge memakai offset `+07:00`. Bridge mengubahnya menjadi ISO UTC
+  (`Z`) saat menyimpan dan menyajikan data.
 
 #### H.1.3 Field alternatif yang diterima bridge
 
-Bridge menormalisasi payload dari publisher lain. Field utama dan alias yang diterima:
+Bridge menormalisasi payload dari publisher lain. Field utama dan alias yang
+diterima:
 
 | Field normalisasi | Alias yang diterima |
-|---|---|
+| --- | --- |
 | `device_id` | `counter_id`, `device`, `camera_id`; fallback segmen kedua topik |
 | `total_count` | `total`, `total_passed`, `count`; atau turunan `good_count + notgood_count` |
 | `in_count` | `in`, `in_total`, `count_in` |
@@ -1101,38 +1224,46 @@ Bridge menormalisasi payload dari publisher lain. Field utama dan alias yang dit
 | `session_id` | `session` |
 | `timestamp` | `time`, `ts`, `datetime`, `created_at` |
 
-Payload tanpa `total_count` yang valid (dan tanpa pasangan good/notgood) diabaikan. `total_count` negatif juga diabaikan.
+Payload tanpa `total_count` yang valid (dan tanpa pasangan good/notgood)
+diabaikan. `total_count` negatif juga diabaikan.
 
 #### H.1.4 Reconnect, queue, dan penanganan pengiriman
 
-**Edge Vision (`paho-mqtt`)**
+#### Edge Vision (`paho-mqtt`)
 
-- Menggunakan `connect_async()` dan `loop_start()`, sehingga loop kamera tidak menunggu broker.
+- Menggunakan `connect_async()` dan `loop_start()`, sehingga loop kamera tidak
+  menunggu broker.
 - `reconnect_delay_set(min_delay=1, max_delay=30)`.
 - Keepalive `60` detik.
 - Payload masuk `queue.Queue(maxsize=200)`.
 - Worker menunggu koneksi tanpa memblokir pipeline.
 - Bila antrean penuh, payload tertua dibuang agar memori tetap kecil.
-- Saat `close()`, program memberi kesempatan maksimum 1,5 detik untuk mengirim antrean yang tersisa.
-- Tidak ada persistensi antrean ke disk; payload yang belum terkirim dapat hilang saat proses berhenti.
-- Bila `mqtt_broker` kosong, MQTT dinonaktifkan dan hanya counter lokal yang berjalan.
+- Saat `close()`, program memberi kesempatan maksimum 1,5 detik untuk mengirim
+  antrean yang tersisa.
+- Tidak ada persistensi antrean ke disk; payload yang belum terkirim dapat
+  hilang saat proses berhenti.
+- Bila `mqtt_broker` kosong, MQTT dinonaktifkan dan hanya counter lokal yang
+  berjalan.
 
-**Bridge (`mqtt` npm)**
+#### Bridge (`mqtt` npm)
 
 - `reconnectPeriod: 5000` (mencoba reconnect setiap 5 detik).
 - `connectTimeout: 10000`.
 - Subscribe ulang pada setiap event `connect`.
-- `subscribe(MQTT_TOPIC)` dipanggil tanpa opsi QoS, sehingga QoS subscription mengikuti default library (`0`).
-- Event `close` mengirim SSE `status` dengan `mqtt_connected: false`; event `connect` mengirim `status` dengan `mqtt_connected: true`.
+- `subscribe(MQTT_TOPIC)` dipanggil tanpa opsi QoS, sehingga QoS subscription
+  mengikuti default library (`0`).
+- Event `close` mengirim SSE `status` dengan `mqtt_connected: false`; event
+  `connect` mengirim `status` dengan `mqtt_connected: true`.
 
 ### H.2 REST API
 
-Semua endpoint dilayani oleh `bridge/bridge.js` pada port `PORT` (default `3001`). Tidak ada autentikasi.
+Semua endpoint dilayani oleh `bridge/bridge.js` pada port `PORT` (default
+`3001`). Tidak ada autentikasi.
 
 #### H.2.1 Inventaris endpoint
 
 | Method | Path | Fungsi | Query/path | Format respons |
-|---|---|---|---|---|
+| --- | --- | --- | --- | --- |
 | `GET` | `/` | Health check dan daftar endpoint | — | JSON |
 | `GET` | `/api/logs` | Daftar log terbaru | `device`, `limit`, `verdict` | JSON array |
 | `POST` | `/api/logs` | Alias reset data | `device` | JSON |
@@ -1181,12 +1312,13 @@ Respons:
 Parameter query:
 
 | Parameter | Default | Keterangan |
-|---|---|---|
+| --- | --- | --- |
 | `device` | semua | Filter `device_id`. Nilai `all` juga berarti semua. |
 | `limit` | `MAX_BUFFER_ENTRIES` (5000) | Jumlah maksimum entri, dibatasi 1 sampai `MAX_BUFFER_ENTRIES`. |
 | `verdict` | semua | Hanya `GOOD` atau `NOTGOOD` yang diterapkan sebagai filter. Nilai lain diabaikan. |
 
-Respons berupa array dengan urutan **kronologis lama → baru**, berisi `limit` entri terakhir.
+Respons berupa array dengan urutan **kronologis lama → baru**, berisi `limit`
+entri terakhir.
 
 Contoh:
 
@@ -1229,19 +1361,23 @@ Catatan tipe:
 Parameter query:
 
 | Parameter | Default | Keterangan |
-|---|---|---|
+| --- | --- | --- |
 | `device` | `auto` | Kosong/`auto`: perangkat paling baru aktif. `all`: agregasi semua perangkat. Nilai lain: device tertentu. |
 | `minutes` | `30` | Jumlah menit tren. Dibatasi 1–180 di `buildTrend()`. |
 | `limit` | `100` | Jumlah `recent_logs`. Dibatasi 1–500. |
 
 Perilaku `totals`:
 
-- Mode perangkat tunggal: nilai diambil dari entri terbaru perangkat tersebut (counter kumulatif), bukan penjumlahan seluruh baris.
-- Mode `all`: `total_count` adalah jumlah nilai terbaru tiap perangkat; rate dijumlahkan; FPS dan latensi dirata-rata.
+- Mode perangkat tunggal: nilai diambil dari entri terbaru perangkat tersebut
+  (counter kumulatif), bukan penjumlahan seluruh baris.
+- Mode `all`: `total_count` adalah jumlah nilai terbaru tiap perangkat; rate
+  dijumlahkan; FPS dan latensi dirata-rata.
 - `yield_rate = good_count / (good_count + notgood_count) × 100`.
 - `defect_rate = notgood_count / (good_count + notgood_count) × 100`.
-- Bila payload tidak membawa agregat kualitas, bridge menghitung fallback dari `verdict` per entri.
-- `rate_per_min` memakai nilai terbaru; bila tidak ada, dihitung dari delta `total_count` dalam 60 detik.
+- Bila payload tidak membawa agregat kualitas, bridge menghitung fallback dari
+  `verdict` per entri.
+- `rate_per_min` memakai nilai terbaru; bila tidak ada, dihitung dari delta
+  `total_count` dalam 60 detik.
 
 Contoh:
 
@@ -1250,7 +1386,8 @@ Invoke-RestMethod -Uri "http://localhost:3001/api/summary?device=cam_01&minutes=
   | ConvertTo-Json -Depth 8
 ```
 
-Contoh respons (diringkas; `latest_log` dan `recent_logs` berisi objek entri lengkap):
+Contoh respons (diringkas; `latest_log` dan `recent_logs` berisi objek entri
+lengkap):
 
 ```json
 {
@@ -1338,7 +1475,7 @@ Contoh respons (diringkas; `latest_log` dan `recent_logs` berisi objek entri len
 Detail field penting:
 
 | Field | Makna |
-|---|---|
+| --- | --- |
 | `generated_at`, `server_time` | Waktu respons dibuat. |
 | `uptime_seconds` | Lama bridge berjalan. |
 | `mqtt.connected` | Status koneksi bridge ke broker. |
@@ -1356,7 +1493,8 @@ Detail field penting:
 | `latest_log` | Entri terbaru dalam scope, atau `null`. |
 | `recent_logs` | Maksimum `limit` entri terbaru, urutan **baru → lama**. |
 
-`trend` selalu berisi sejumlah `minutes` bucket, termasuk bucket kosong bernilai nol. Bucket diselaraskan ke awal menit UTC.
+`trend` selalu berisi sejumlah `minutes` bucket, termasuk bucket kosong bernilai
+nol. Bucket diselaraskan ke awal menit UTC.
 
 #### H.2.5 `GET /api/stream` (SSE)
 
@@ -1385,7 +1523,7 @@ data: {"server_time":"2026-12-10T07:05:00.000Z","mqtt_connected":true}
 Event yang tersedia:
 
 | Event | Payload | Kapan dikirim |
-|---|---|---|
+| --- | --- | --- |
 | `hello` | `{ server_time, mqtt_connected }` | Segera setelah klien terhubung. |
 | `update` | `{ entry }` | Setiap payload MQTT valid diterima dan disimpan. |
 | `status` | `{ mqtt_connected }` | Saat koneksi MQTT terbentuk atau tertutup. |
@@ -1407,12 +1545,16 @@ data: {"entry":{"device_id":"cam_01","total_count":121,"verdict":"NOTGOOD","time
 
 Cara frontend mengonsumsi:
 
-- `new EventSource(STREAM_URL)` dengan `STREAM_URL = ${API_BASE_URL}/api/stream`.
+- `new EventSource(STREAM_URL)` dengan
+  `STREAM_URL = ${API_BASE_URL}/api/stream`.
 - `onopen` mengubah status menjadi `Live`.
-- `onerror` mengubah status menjadi `Polling`/tidak live; EventSource mencoba reconnect.
-- Listener `update`, `reset`, dan `status` memicu `fetchSummary()` setelah debounce 250 ms.
+- `onerror` mengubah status menjadi `Polling`/tidak live; EventSource mencoba
+  reconnect.
+- Listener `update`, `reset`, dan `status` memicu `fetchSummary()` setelah
+  debounce 250 ms.
 - Polling `GET /api/summary` tetap berjalan setiap 5 detik sebagai fallback.
-- Event `hello` tidak didaftarkan secara eksplisit oleh `App.jsx`, tetapi koneksi tetap ditandai live melalui `onopen`.
+- Event `hello` tidak didaftarkan secara eksplisit oleh `App.jsx`, tetapi
+  koneksi tetap ditandai live melalui `onopen`.
 
 Uji SSE:
 
@@ -1425,7 +1567,7 @@ curl.exe -N "http://localhost:3001/api/stream"
 Parameter:
 
 | Parameter | Default | Keterangan |
-|---|---|---|
+| --- | --- | --- |
 | `device` | semua | Filter `device_id`; `all` juga berarti semua. |
 | `limit` | `MAX_BUFFER_ENTRIES` (5000) | Maksimum baris, dibatasi 1–`MAX_BUFFER_ENTRIES`. |
 
@@ -1453,13 +1595,16 @@ Invoke-WebRequest -Uri "http://localhost:3001/api/export?device=cam_01&limit=500
 Parameter:
 
 | Parameter | Default | Keterangan |
-|---|---|---|
+| --- | --- | --- |
 | `device` | semua | Bila diisi dan bukan `all`, hanya data perangkat tersebut yang dihapus. |
 
 Perilaku mode JSON:
 
-- Reset **semua** perangkat: bila buffer berisi data, membuat `data_log.backup-<timestamp>.json` lebih dahulu, lalu mengosongkan buffer dan menulis ulang `data_log.json`.
-- Reset **satu perangkat**: tidak membuat backup; hanya menghapus entri perangkat tersebut dari buffer dan file.
+- Reset **semua** perangkat: bila buffer berisi data, membuat
+  `data_log.backup-<timestamp>.json` lebih dahulu, lalu mengosongkan buffer dan
+  menulis ulang `data_log.json`.
+- Reset **satu perangkat**: tidak membuat backup; hanya menghapus entri
+  perangkat tersebut dari buffer dan file.
 - Tidak ada undo setelah reset.
 
 Perilaku mode PostgreSQL:
@@ -1487,7 +1632,8 @@ Invoke-RestMethod -Method Post -Uri "http://localhost:3001/api/reset?device=cam_
 Invoke-RestMethod -Method Post -Uri "http://localhost:3001/api/reset"
 ```
 
-Respons error reset: HTTP `503` dengan `{ "error": "Gagal reset data", "detail": "..." }`.
+Respons error reset: HTTP `503` dengan
+`{ "error": "Gagal reset data", "detail": "..." }`.
 
 #### H.2.8 Format error umum
 
@@ -1504,7 +1650,8 @@ Respons error reset: HTTP `503` dengan `{ "error": "Gagal reset data", "detail":
 }
 ```
 
-Endpoint yang tidak dikenal mengembalikan `404`. Untuk reset, kegagalan database mengembalikan `503`; endpoint lain yang gagal mengembalikan `500`.
+Endpoint yang tidak dikenal mengembalikan `404`. Untuk reset, kegagalan database
+mengembalikan `503`; endpoint lain yang gagal mengembalikan `500`.
 
 ---
 
@@ -1512,9 +1659,10 @@ Endpoint yang tidak dikenal mengembalikan `404`. Untuk reset, kegagalan database
 
 ### I.1 IP Wi-Fi broker berubah
 
-**Gejala:** Edge Vision menampilkan `[mqtt] auto-connect <IP>:1883`, tetapi tidak pernah `[mqtt] terhubung`; dashboard tetap kosong.
+**Gejala:** Edge Vision menampilkan `[mqtt] auto-connect <IP>:1883`, tetapi
+tidak pernah `[mqtt] terhubung`; dashboard tetap kosong.
 
-**Perbaikan:**
+#### Perbaikan
 
 1. Cek IP laptop Server:
 
@@ -1532,7 +1680,8 @@ Endpoint yang tidak dikenal mengembalikan `404`. Untuk reset, kegagalan database
    }
    ```
 
-3. Jika broker dan bridge tidak lagi satu mesin, perbarui juga `MQTT_URL` di `bridge/.env`, misalnya:
+3. Jika broker dan bridge tidak lagi satu mesin, perbarui juga `MQTT_URL` di
+   `bridge/.env`, misalnya:
 
    ```dotenv
    MQTT_URL=mqtt://192.168.232.196:1883
@@ -1545,15 +1694,19 @@ Endpoint yang tidak dikenal mengembalikan `404`. Untuk reset, kegagalan database
    Test-NetConnection -ComputerName 192.168.232.196 -Port 1883
    ```
 
-6. Tetapkan IP statis atau DHCP reservation untuk laptop Server agar tidak berubah lagi.
+6. Tetapkan IP statis atau DHCP reservation untuk laptop Server agar tidak
+   berubah lagi.
 
-Catatan: skrip `run_video_test.ps1` dan `run_live_camera.ps1` tidak memiliki parameter `-MqttBroker`. Ubah `vision_config.json`, atau jalankan Python langsung dengan `--mqtt-broker`.
+Catatan: skrip `run_video_test.ps1` dan `run_live_camera.ps1` tidak memiliki
+parameter `-MqttBroker`. Ubah `vision_config.json`, atau jalankan Python
+langsung dengan `--mqtt-broker`.
 
 ### I.2 Port MQTT 1883 terblokir Windows Firewall
 
-**Gejala:** Broker berjalan di Server, tetapi koneksi dari Edge timeout atau `Test-NetConnection` gagal.
+**Gejala:** Broker berjalan di Server, tetapi koneksi dari Edge timeout atau
+`Test-NetConnection` gagal.
 
-**Perbaikan (PowerShell Administrator di laptop Server):**
+#### Perbaikan (PowerShell Administrator di laptop Server)
 
 ```powershell
 New-NetFirewallRule -DisplayName "Kameravision MQTT 1883" `
@@ -1573,15 +1726,17 @@ Uji dari Edge:
 Test-NetConnection -ComputerName 192.168.232.196 -Port 1883
 ```
 
-Jika jaringan Windows ditandai `Public`, rule `-Profile Private` tidak berlaku. Ubah profil jaringan menjadi Private atau buat rule untuk profil yang sesuai.
+Jika jaringan Windows ditandai `Public`, rule `-Profile Private` tidak berlaku.
+Ubah profil jaringan menjadi Private atau buat rule untuk profil yang sesuai.
 
 ### I.3 Kamera tidak terdeteksi dan penyesuaian indeks `-Source`
 
 **Gejala:** `Tidak bisa membuka sumber: 0` atau frame hitam.
 
-**Langkah:**
+#### Langkah kamera
 
-1. Pastikan kamera tidak sedang dipakai aplikasi lain (Teams, Zoom, OBS, browser).
+1. Pastikan kamera tidak sedang dipakai aplikasi lain (Teams, Zoom, OBS,
+   browser).
 2. Coba indeks berikutnya:
 
    ```powershell
@@ -1596,7 +1751,8 @@ Jika jaringan Windows ditandai `Public`, rule `-Profile Private` tidak berlaku. 
      | Select-Object FriendlyName, Status
    ```
 
-4. Kurangi beban USB: lepas kamera lain, gunakan port USB langsung, atau turunkan resolusi:
+4. Kurangi beban USB: lepas kamera lain, gunakan port USB langsung, atau
+   turunkan resolusi:
 
    ```powershell
    .\run_live_camera.ps1 -Source 0 -Width 640 -Height 480 -Fps 30
@@ -1608,22 +1764,25 @@ Jika jaringan Windows ditandai `Public`, rule `-Profile Private` tidak berlaku. 
    .\run_live_camera.ps1 -Source "rtsp://user:pass@192.168.1.50:554/stream1" -NoShow
    ```
 
-6. Jika kamera hanya terbuka dengan backend lain, gunakan Python langsung untuk menguji `--source` dengan URL atau indeks yang sesuai. Aplikasi tidak menyediakan fitur enumerasi kamera otomatis.
+6. Jika kamera hanya terbuka dengan backend lain, gunakan Python langsung untuk
+   menguji `--source` dengan URL atau indeks yang sesuai. Aplikasi tidak
+   menyediakan fitur enumerasi kamera otomatis.
 
 ### I.4 Koneksi MQTT terputus atau data tidak masuk
 
-**Gejala:** Edge berjalan, tetapi dashboard tidak bertambah; log bridge tidak menampilkan `Data masuk`.
+**Gejala:** Edge berjalan, tetapi dashboard tidak bertambah; log bridge tidak
+menampilkan `Data masuk`.
 
-**Periksa berurutan:**
+#### Periksa berurutan
 
-1. **Broker hidup**
+#### 1. Broker hidup
 
    ```powershell
    Get-Service mosquitto
    Get-NetTCPConnection -LocalPort 1883 -State Listen
    ```
 
-2. **Edge terhubung**
+#### 2. Edge terhubung
 
    Cari log:
 
@@ -1633,10 +1792,10 @@ Jika jaringan Windows ditandai `Public`, rule `-Profile Private` tidak berlaku. 
 
    Jika hanya muncul `[warn] MQTT terputus`, broker/ jaringan bermasalah.
 
-3. **Topik cocok**
+#### 3. Topik cocok
 
-   - Edge publish: `vision/botol/count`
-   - Bridge subscribe default: `vision/+/count`
+- Edge publish: `vision/botol/count`
+- Bridge subscribe default: `vision/+/count`
 
    Uji subscriber langsung:
 
@@ -1644,7 +1803,7 @@ Jika jaringan Windows ditandai `Public`, rule `-Profile Private` tidak berlaku. 
    mosquitto_sub -h 192.168.232.196 -p 1883 -t "vision/#" -v
    ```
 
-4. **Bridge menerima**
+#### 4. Bridge menerima
 
    Log bridge harus menampilkan:
 
@@ -1654,9 +1813,10 @@ Jika jaringan Windows ditandai `Public`, rule `-Profile Private` tidak berlaku. 
    [Bridge] Data masuk | device: cam_01 | total: ...
    ```
 
-5. **Payload valid**
+#### 5. Payload valid
 
-   Bridge mengabaikan payload yang bukan JSON atau tanpa `total_count` yang valid. Cetak payload dari Edge:
+   Bridge mengabaikan payload yang bukan JSON atau tanpa `total_count` yang
+   valid. Cetak payload dari Edge:
 
    ```powershell
    .\run_live_camera.ps1 -MqttPrintPayload
@@ -1668,21 +1828,24 @@ Jika jaringan Windows ditandai `Public`, rule `-Profile Private` tidak berlaku. 
    .\run_video_test.ps1 -Source "D:\video\konveyor.mp4" -MqttPrintPayload
    ```
 
-6. **Antrean penuh**
+#### 6. Antrean penuh
 
-   Edge menyimpan maksimum 200 payload. Jika broker mati lama, payload tertua dibuang. Setelah broker pulih, data lama tidak lengkap; ini keterbatasan desain, bukan kerusakan.
+   Edge menyimpan maksimum 200 payload. Jika broker mati lama, payload tertua
+   dibuang. Setelah broker pulih, data lama tidak lengkap; ini keterbatasan
+   desain, bukan kerusakan.
 
-7. **MQTT_URL bridge salah**
+#### 7. MQTT_URL bridge salah
 
    Jika broker tidak di `localhost`, ubah `bridge/.env` dan restart bridge.
 
 ### I.5 Dashboard tidak menerima pembaruan
 
-**Gejala:** Dashboard terbuka, tetapi KPI/tren/log tidak berubah; status `Offline` atau `Polling`.
+**Gejala:** Dashboard terbuka, tetapi KPI/tren/log tidak berubah; status
+`Offline` atau `Polling`.
 
-**Periksa:**
+#### Periksa
 
-1. **Bridge hidup**
+#### 1. Bridge hidup
 
    ```powershell
    Invoke-RestMethod -Uri "http://localhost:3001/"
@@ -1690,7 +1853,7 @@ Jika jaringan Windows ditandai `Public`, rule `-Profile Private` tidak berlaku. 
      | ConvertTo-Json -Depth 4
    ```
 
-2. **Data ada di bridge**
+#### 2. Data ada di bridge
 
    ```powershell
    Invoke-RestMethod -Uri "http://localhost:3001/api/logs?limit=5" `
@@ -1699,28 +1862,32 @@ Jika jaringan Windows ditandai `Public`, rule `-Profile Private` tidak berlaku. 
 
    Jika kosong, masalah ada di MQTT/Edge, bukan dashboard.
 
-3. **URL API dari browser**
+#### 3. URL API dari browser
 
-   - Default frontend: `http://localhost:3001`.
-   - Jika dashboard dibuka dari laptop lain, `localhost` menunjuk ke laptop operator. Set `VITE_API_URL` ke IP Server dan restart Vite.
+- Default frontend: `http://localhost:3001`.
+- Jika dashboard dibuka dari laptop lain, `localhost` menunjuk ke laptop
+  operator. Set `VITE_API_URL` ke IP Server dan restart Vite.
 
    ```dotenv
    VITE_API_URL=http://192.168.232.196:3001
    ```
 
-4. **SSE**
+#### 4. SSE
 
    ```powershell
    curl.exe -N "http://192.168.232.196:3001/api/stream"
    ```
 
-   Harus muncul `event: hello` dan heartbeat `: ping`. Jika SSE gagal tetapi API jalan, dashboard tetap memakai polling 5 detik dan status berubah menjadi `Polling`.
+   Harus muncul `event: hello` dan heartbeat `: ping`. Jika SSE gagal tetapi API
+   jalan, dashboard tetap memakai polling 5 detik dan status berubah menjadi
+   `Polling`.
 
-5. **CORS/firewall**
+#### 5. CORS/firewall
 
-   Pastikan port `3001` dapat diakses dari browser operator. `CORS_ORIGIN` default `*`.
+   Pastikan port `3001` dapat diakses dari browser operator. `CORS_ORIGIN`
+   default `*`.
 
-6. **Vite host**
+#### 6. Vite host
 
    Jika dashboard dibuka dari perangkat lain, jalankan:
 
@@ -1728,30 +1895,34 @@ Jika jaringan Windows ditandai `Public`, rule `-Profile Private` tidak berlaku. 
    npm run dev -- --host 0.0.0.0
    ```
 
-7. **Pilih perangkat/rentang yang benar**
+#### 7. Pilih perangkat/rentang yang benar
 
-   Mode `Auto` memilih perangkat paling baru aktif. Jika data berasal dari `device_id` lain, pilih perangkat tersebut atau `Semua perangkat`.
+   Mode `Auto` memilih perangkat paling baru aktif. Jika data berasal dari
+   `device_id` lain, pilih perangkat tersebut atau `Semua perangkat`.
 
-8. **Cache browser**
+#### 8. Cache browser
 
-   Muat ulang paksa (`Ctrl+F5`) setelah mengubah `VITE_API_URL` atau melakukan build ulang.
+   Muat ulang paksa (`Ctrl+F5`) setelah mengubah `VITE_API_URL` atau melakukan
+   build ulang.
 
 ### I.6 Perilaku tombol Reset Counter
 
-Tombol **Reset** pada dashboard membuka dialog konfirmasi, lalu memanggil `POST /api/reset` melalui `resetLogs()`.
+Tombol **Reset** pada dashboard membuka dialog konfirmasi, lalu memanggil
+`POST /api/reset` melalui `resetLogs()`.
 
-**Cakupan reset ditentukan pilihan Device:**
+#### Cakupan reset ditentukan pilihan Device
 
 | Pilihan Device | Query yang dikirim | Dampak |
-|---|---|---|
+| --- | --- | --- |
 | `Auto (aktif terakhir)` | tanpa `device` | **Semua data** di bridge dihapus. |
 | `Semua perangkat` | tanpa `device` | **Semua data** di bridge dihapus. |
 | Perangkat tertentu | `?device=<id>` | Hanya data perangkat tersebut yang dihapus. |
 
-**Dampak berdasarkan mode penyimpanan:**
+#### Dampak berdasarkan mode penyimpanan
 
 - **JSON (`USE_DATABASE=false`):**
-  - Reset semua membuat backup `data_log.backup-<timestamp>.json` lebih dahulu bila buffer berisi data.
+  - Reset semua membuat backup `data_log.backup-<timestamp>.json` lebih dahulu
+    bila buffer berisi data.
   - Reset satu perangkat **tidak** membuat backup.
   - Buffer in-memory dan `data_log.json` ditulis ulang.
 - **PostgreSQL (`USE_DATABASE=true`):**
@@ -1759,21 +1930,28 @@ Tombol **Reset** pada dashboard membuka dialog konfirmasi, lalu memanggil `POST 
   - Reset perangkat menjalankan `DELETE` untuk `device_id` tersebut.
   - Tidak ada backup otomatis.
 
-**Yang tidak direset:**
+#### Yang tidak direset
 
 - Reset dashboard **tidak** menghentikan Edge Vision.
-- Reset dashboard **tidak** mengosongkan `total_count`, `good_count`, atau `notgood_count` di memori Edge Vision.
-- Setelah reset, payload berikutnya dari Edge tetap membawa counter kumulatif sesi. Akibatnya dashboard dapat langsung menampilkan total yang “melonjak” kembali, dan `bottle_id` dapat kembali ke nilai sesi berjalan.
-- File sesi Edge (`events.csv`, `summary.txt`, `state.json`, snapshot) **tidak** dihapus.
+- Reset dashboard **tidak** mengosongkan `total_count`, `good_count`, atau
+  `notgood_count` di memori Edge Vision.
+- Setelah reset, payload berikutnya dari Edge tetap membawa counter kumulatif
+  sesi. Akibatnya dashboard dapat langsung menampilkan total yang “melonjak”
+  kembali, dan `bottle_id` dapat kembali ke nilai sesi berjalan.
+- File sesi Edge (`events.csv`, `summary.txt`, `state.json`, snapshot) **tidak**
+  dihapus.
 - Snapshot NOTGOOD di laptop Edge **tidak** terhapus.
 
-**Jika ingin memulai hitungan dari nol:**
+#### Jika ingin memulai hitungan dari nol
 
 1. Hentikan Edge Vision (`q`, `Esc`, atau `Ctrl+C`).
-2. Jalankan ulang Edge Vision; counter sesi dimulai dari nol dan folder sesi baru dibuat.
+2. Jalankan ulang Edge Vision; counter sesi dimulai dari nol dan folder sesi
+   baru dibuat.
 3. Lakukan reset bridge bila data lama juga ingin dihapus.
 
-**Peringatan:** Reset bersifat permanen. Pada mode JSON, backup hanya dibuat untuk reset penuh; pada mode PostgreSQL tidak ada backup otomatis. Lakukan ekspor CSV terlebih dahulu bila data masih diperlukan:
+**Peringatan:** Reset bersifat permanen. Pada mode JSON, backup hanya dibuat
+untuk reset penuh; pada mode PostgreSQL tidak ada backup otomatis. Lakukan
+ekspor CSV terlebih dahulu bila data masih diperlukan:
 
 ```powershell
 Invoke-WebRequest -Uri "http://localhost:3001/api/export?limit=5000" `
@@ -1783,7 +1961,7 @@ Invoke-WebRequest -Uri "http://localhost:3001/api/export?limit=5000" `
 ### I.7 Gejala lain dan penyebab umum
 
 | Gejala | Kemungkinan penyebab | Tindakan |
-|---|---|---|
+| --- | --- | --- |
 | `Kelas 'botol' tidak ada di model` | `metadata.yaml` tidak ada atau nama kelas berbeda | Pastikan model memiliki kelas `botol` dan `label`, atau jalankan Python dengan nama/ID kelas yang benar. |
 | Semua botol `NOTGOOD` | Label tidak terdeteksi, margin terlalu kecil, atau `--label-min-frames` terlalu tinggi | Periksa kotak label kuning pada preview; sesuaikan `--label-margin`, `--label-conf`, atau pencahayaan. |
 | Hitungan dobel | Garis terlalu dekat, hysteresis kecil, atau `--one-way` tidak aktif | Naikkan `--hyst`, aktifkan `--one-way`, atau atur `--min-hits`. |
@@ -1797,7 +1975,7 @@ Invoke-WebRequest -Uri "http://localhost:3001/api/export?limit=5000" `
 
 ## Ringkasan Perintah Cepat
 
-**Laptop Server**
+### Laptop Server
 
 ```powershell
 # Broker (native)
@@ -1818,7 +1996,7 @@ npm install
 npm run dev -- --host 0.0.0.0
 ```
 
-**Laptop Edge**
+### Laptop Edge
 
 ```powershell
 Set-Location "D:\Kerja\Kameravision"
@@ -1831,7 +2009,7 @@ Set-Location "D:\Kerja\Kameravision"
 .\run_live_camera.ps1 -Source 0
 ```
 
-**Verifikasi**
+### Verifikasi
 
 ```powershell
 Test-NetConnection -ComputerName 192.168.232.196 -Port 1883
@@ -1841,4 +2019,7 @@ mosquitto_sub -h 192.168.232.196 -p 1883 -t "vision/#" -v
 
 ---
 
-Dokumen ini disusun berdasarkan audit kode pada repositori Kameravision: `count_openvino_v2_quality.py`, `vision_config.json`, kedua skrip PowerShell, `bridge/bridge.js`, konfigurasi dashboard, serta file Docker. Perubahan hanya dilakukan pada `README.md`.
+Dokumen ini disusun berdasarkan audit kode pada repositori Kameravision:
+`count_openvino_v2_quality.py`, `vision_config.json`, kedua skrip PowerShell,
+`bridge/bridge.js`, konfigurasi dashboard, serta file Docker. Perubahan hanya
+dilakukan pada `README.md`.

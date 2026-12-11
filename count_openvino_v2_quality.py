@@ -788,6 +788,8 @@ def parse_args(argv=None):
     ap.add_argument("--no-cam-tuning", action="store_true")
     ap.add_argument("--out-dir", default="outputs", help="folder induk sesi")
     ap.add_argument("--save", action="store_true", help="simpan video beranotasi")
+    ap.add_argument("--save-raw", action="store_true",
+                    help="simpan video frame asli (sebelum anotasi/HUD) ke <folder sesi>/raw.mp4")
     ap.add_argument("--show", action="store_true")
     ap.add_argument("--max-frames", type=int, default=0,
                     help="berhenti setelah N frame (0 = tanpa batas; berguna untuk uji singkat)")
@@ -932,11 +934,15 @@ def main():
     ev_log.writerow(["timestamp_iso", "waktu_video_detik", "frame", "id", "arah", "total",
                      "cx", "cy", "conf", "fps", "kelas"])
     writer = None
+    raw_writer = None
     draw = args.show or args.save
+    wfps = fps_src if not is_live else float(args.cam_fps)
     if args.save:
-        wfps = fps_src if not is_live else float(args.cam_fps)
         writer = cv2.VideoWriter(str(session / "annotated.mp4"),
                                  cv2.VideoWriter_fourcc(*"mp4v"), wfps, (W, H))
+    if args.save_raw:   # frame asli sebelum anotasi/HUD; fps & ukuran sama dengan annotated.mp4
+        raw_writer = cv2.VideoWriter(str(session / "raw.mp4"),
+                                     cv2.VideoWriter_fourcc(*"mp4v"), wfps, (W, H))
     print(f"[info] sesi: {session}")
 
     per_minute = {}
@@ -1088,6 +1094,9 @@ def main():
             save_state()
             st["last_save"] = time.time()
 
+        if raw_writer is not None:   # tulis SEBELUM frame digambar, agar benar-benar tanpa anotasi/HUD
+            raw_writer.write(frame)
+
         if draw:
             for tid, t in active.items():
                 x1, y1, x2, y2, cf, cl = t["det"]
@@ -1158,6 +1167,8 @@ def main():
         cap.release()
         if writer:
             writer.release()
+        if raw_writer:
+            raw_writer.release()
         ev_file.close()
         save_state(final=True)
         mqtt.close()

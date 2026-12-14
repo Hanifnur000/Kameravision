@@ -11,5 +11,6 @@
   "device_id": "cam_01",
   "show_window": true,
   "save_video": false,
-  "save_raw": false
+  "save_raw": false,
+  "stream_port": 8081
 }

@@ -1683,6 +1683,173 @@ code {
   color: #64748b;
 }
 
+/* ===================== WEB HMI: LIVE PREVIEW ===================== */
+.live-preview-panel .panel-header {
+  align-items: center;
+}
+
+.preview-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.preview-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 10px 0 8px;
+  border: 1px solid var(--border-input);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--muted);
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  transition:
+    background-color 0.12s ease,
+    border-color 0.12s ease,
+    color 0.12s ease;
+}
+
+.preview-switch:hover {
+  border-color: var(--muted-light);
+  color: var(--ink);
+}
+
+.preview-switch:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+.preview-switch.is-on {
+  background: var(--good-bg);
+  border-color: var(--good-border);
+  color: var(--good);
+}
+
+.preview-switch-track {
+  position: relative;
+  display: inline-block;
+  width: 30px;
+  height: 16px;
+  border-radius: 8px;
+  background: #cbd5e1;
+  transition: background-color 0.15s ease;
+}
+
+.preview-switch.is-on .preview-switch-track {
+  background: #15803d;
+}
+
+.preview-switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #ffffff;
+  transition: transform 0.15s ease;
+}
+
+.preview-switch.is-on .preview-switch-thumb {
+  transform: translateX(14px);
+}
+
+.preview-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.preview-stage {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  max-height: 520px;
+  overflow: hidden;
+  background: #0f172a;
+  border-radius: var(--radius-control);
+}
+
+.preview-frame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.preview-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 18px;
+  text-align: center;
+  background: rgba(15, 23, 42, 0.72);
+  color: #e2e8f0;
+}
+
+.preview-overlay strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.preview-overlay span {
+  max-width: 420px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: #cbd5e1;
+  word-break: break-all;
+}
+
+.preview-overlay .btn {
+  margin-top: 6px;
+}
+
+.preview-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 24px;
+  text-align: center;
+  color: #cbd5e1;
+}
+
+.preview-placeholder strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: #f1f5f9;
+}
+
+.preview-placeholder span {
+  max-width: 440px;
+  font-size: 11.5px;
+}
+
+.preview-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  flex-wrap: wrap;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
 /* ===================== RESPONSIVE ===================== */
 /* Header: 1366–1439px (laptop 14") tidak cukup untuk brand + status + 6 kontrol
    dalam satu baris, jadi status turun ke baris sendiri sebelum terjadi overflow. */

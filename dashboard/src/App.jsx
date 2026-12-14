@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import Header from './components/Header'
 import HmiControl from './components/HmiControl'
 import KpiCards from './components/KpiCards'
+import LivePreview from './components/LivePreview'
 import LogTable from './components/LogTable'
 import QualityRatio from './components/QualityRatio'
 import ResetDialog from './components/ResetDialog'
@@ -42,6 +43,10 @@ export default function App() {
   const [systemConfig, setSystemConfig] = useState(null)
   const [systemBusy, setSystemBusy] = useState(false)
   const [savingConfig, setSavingConfig] = useState(false)
+  // Live preview default OFF saat halaman dibuka (hemat bandwidth & CPU).
+  const [previewOn, setPreviewOn] = useState(false)
+
+  const togglePreview = useCallback(() => setPreviewOn((value) => !value), [])
 
   const configLoadedRef = useRef(false)
 
@@ -394,13 +399,20 @@ export default function App() {
         )}
 
         {view === 'monitor' && (
-          <SystemControlBar
-            status={system.status}
-            pid={system.pid}
-            busy={systemBusy}
-            onStart={handleStartInspection}
-            onStop={handleStopInspection}
-          />
+          <>
+            <SystemControlBar
+              status={system.status}
+              pid={system.pid}
+              busy={systemBusy}
+              onStart={handleStartInspection}
+              onStop={handleStopInspection}
+            />
+            <LivePreview
+              active={previewOn}
+              running={system.status === 'RUNNING'}
+              onToggle={togglePreview}
+            />
+          </>
         )}
 
         {view === 'monitor' ? (
@@ -425,6 +437,8 @@ export default function App() {
               system={system}
               busy={systemBusy}
               saving={savingConfig}
+              previewOn={previewOn}
+              onTogglePreview={togglePreview}
               onChange={setSystemConfig}
               onSave={handleSaveConfig}
               onReload={reloadSystemConfig}

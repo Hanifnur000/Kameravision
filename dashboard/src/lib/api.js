@@ -1,6 +1,7 @@
-import axios from 'axios'
+﻿import axios from 'axios'
 
-const rawBase = import.meta.env.VITE_API_URL || 'http://localhost:3001'
+const defaultHost = typeof window !== 'undefined' ? window.location.hostname : 'localhost'
+const rawBase = import.meta.env.VITE_API_URL || `http://${defaultHost}:3001`
 export const API_BASE_URL = rawBase.replace(/\/+$/, '')
 
 export const REFRESH_MS = 5000
@@ -66,3 +67,4 @@ export async function stopSystemInspection() {
 }
 
 export const STREAM_URL = `${API_BASE_URL}/api/stream`
+export const VIDEO_FEED_URL = `${API_BASE_URL}/api/video_feed`

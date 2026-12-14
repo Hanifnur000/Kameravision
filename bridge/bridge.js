@@ -1,4 +1,4 @@
-require("dotenv").config();
+﻿require("dotenv").config();
 
 const fs = require("fs");
 const path = require("path");
@@ -1055,6 +1055,7 @@ const DEFAULT_VISION_CONFIG = {
   show_window: false,
   save_video: false,
   save_raw: false,
+  stream_port: 8081,
 };
 
 const VISION_STRING_KEYS = [
@@ -1067,7 +1068,7 @@ const VISION_STRING_KEYS = [
   "mqtt_topic",
   "device_id",
 ];
-const VISION_NUMBER_KEYS = ["mqtt_port", "verdict_delay"];
+const VISION_NUMBER_KEYS = ["mqtt_port", "verdict_delay", "stream_port"];
 const VISION_BOOL_KEYS = ["show_window", "save_video", "save_raw"];
 const VISION_REQUIRED_KEYS = [
   "source",
@@ -1079,6 +1080,7 @@ const VISION_REQUIRED_KEYS = [
 
 let edgeProcess = null;
 let edgeStatus = "STOPPED";
+let edgeStreamPort = null;
 let edgeLogs = [];
 
 function readVisionConfig() {
@@ -1147,6 +1149,11 @@ function normalizeVisionConfig(input, base = DEFAULT_VISION_CONFIG) {
 
   if (cfg.mqtt_port < 1 || cfg.mqtt_port > 65535) {
     return { error: "Parameter 'mqtt_port' harus di antara 1 dan 65535" };
+  }
+  if (cfg.stream_port < 0 || cfg.stream_port > 65535) {
+    return {
+      error: "Parameter 'stream_port' harus 0 (nonaktif) atau di antara 1 dan 65535",
+    };
   }
   if (cfg.verdict_delay < 0) {
     return { error: "Parameter 'verdict_delay' tidak boleh negatif" };
@@ -1262,6 +1269,8 @@ function buildEdgeArgs(cfg) {
     cfg.mqtt_topic,
     "--device-id",
     cfg.device_id,
+    "--stream-port",
+    String(cfg.stream_port ?? DEFAULT_VISION_CONFIG.stream_port),
   ];
 
   if (cfg.show_window) args.push("--show");
@@ -1286,6 +1295,7 @@ function startEdgeProcess(cfg) {
 
   edgeProcess = child;
   edgeStatus = "RUNNING";
+  edgeStreamPort = Number(cfg.stream_port);
 
   pipeEdgeStream(child.stdout);
   pipeEdgeStream(child.stderr);
@@ -1575,7 +1585,99 @@ function handleStopSystem(res) {
   }
 }
 
-// ===================== HTTP API SERVER =====================
+// ===================== LIVE VIDEO PREVIEW (proxy MJPEG) =====================
+// Meneruskan stream MJPEG Edge AI (127.0.0.1:<stream_port>/video_feed) lewat port
+// bridge 3001, sehingga remote client tidak butuh aturan firewall tambahan.
+function handleVideoFeed(req, res) {
+  if (edgeStatus !== "RUNNING" || !edgeProcess) {
+    sendJson(res, 503, {
+      ok: false,
+      error:
+        "Edge AI sedang STOPPED â€” jalankan START INSPECTION untuk melihat live preview.",
+    });
+    return;
+  }
+
+  const streamPort = Number(
+    edgeStreamPort ?? DEFAULT_VISION_CONFIG.stream_port,
+  );
+
+  if (!Number.isFinite(streamPort) || streamPort <= 0) {
+    sendJson(res, 503, {
+      ok: false,
+      error:
+        "Live preview nonaktif (stream_port = 0 pada vision_config.json).",
+    });
+    return;
+  }
+
+  let upstream;
+  try {
+    upstream = http.get(
+      {
+        host: "127.0.0.1",
+        port: streamPort,
+        path: "/video_feed",
+        headers: { Accept: "multipart/x-mixed-replace" },
+      },
+      (upstreamRes) => {
+        if (upstreamRes.statusCode !== 200) {
+          upstreamRes.resume();
+          if (!res.headersSent) {
+            sendJson(res, 503, {
+              ok: false,
+              error: `Live preview belum siap (HTTP ${upstreamRes.statusCode}).`,
+            });
+          } else if (!res.writableEnded) {
+            res.end();
+          }
+          return;
+        }
+
+        res.writeHead(200, {
+          "Content-Type":
+            upstreamRes.headers["content-type"] ||
+            "multipart/x-mixed-replace; boundary=frame",
+          "Cache-Control": "no-cache, no-store, must-revalidate",
+          Pragma: "no-cache",
+          Connection: "close",
+          "X-Accel-Buffering": "no",
+          "Access-Control-Allow-Origin": CORS_ORIGIN,
+        });
+
+        upstreamRes.on("error", () => {
+          if (!res.writableEnded) res.end();
+        });
+        upstreamRes.pipe(res);
+      },
+    );
+  } catch (err) {
+    sendJson(res, 503, {
+      ok: false,
+      error: "Live preview belum siap â€” gagal menghubungi stream Edge AI.",
+      detail: err.message,
+    });
+    return;
+  }
+
+  upstream.on("error", (err) => {
+    if (!res.headersSent) {
+      sendJson(res, 503, {
+        ok: false,
+        error:
+          "Live preview belum siap â€” stream MJPEG Edge AI tidak dapat dihubungi.",
+        detail: err.message,
+      });
+    } else if (!res.writableEnded) {
+      res.end();
+    }
+  });
+
+  // Putuskan koneksi ke Edge AI saat browser menutup <img>/tab.
+  res.on("close", () => upstream.destroy());
+}
+
+// ===================== HTTP API httpServer =====================
 function sendJson(res, statusCode, payload) {
   res.statusCode = statusCode;
   res.setHeader("Content-Type", "application/json; charset=utf-8");
@@ -1758,6 +1860,11 @@ const httpServer = http.createServer(async (req, res) => {
       return;
     }
 
+    if (url.pathname === "/api/video_feed" && req.method === "GET") {
+      handleVideoFeed(req, res);
+      return;
+    }
+
     if (url.pathname === "/api/logs" && req.method === "GET") {
       handleGetLogs(res, url);
       return;
@@ -1838,6 +1945,7 @@ const httpServer = http.createServer(async (req, res) => {
           "GET /api/logs",
           "GET /api/summary",
           "GET /api/stream (SSE)",
+          "GET /api/video_feed (MJPEG proxy)",
           "GET /api/export (CSV)",
           "POST /api/reset",
           "POST /api/session/start",
@@ -1855,7 +1963,7 @@ const httpServer = http.createServer(async (req, res) => {
     console.error("[Bridge] Request gagal:", err);
     if (!res.headersSent) {
       sendJson(res, 500, {
-        error: "Internal Server Error",
+        error: "Internal httpServer Error",
         detail: err.message,
       });
     } else {
@@ -1866,7 +1974,7 @@ const httpServer = http.createServer(async (req, res) => {
 
 httpServer.listen(API_PORT, () => {
   console.log(
-    `[Bridge] HTTP API server running on http://localhost:${API_PORT}`,
+    `[Bridge] HTTP API httpServer running on http://localhost:${API_PORT}`,
   );
 });
 
@@ -1906,5 +2014,29 @@ function shutdown(signal) {
   });
 }
 
-process.on("SIGINT", () => shutdown("SIGINT"));
-process.on("SIGTERM", () => shutdown("SIGTERM"));
+function shutdown(signal) {
+  console.log(`[Bridge] Menerima ${signal}, menutup layanan...`);
+
+  // 1. Hentikan child process Edge AI jika masih berjalan
+  if (typeof stopInspectionProcess === 'function') {
+    stopInspectionProcess();
+  }
+
+  // 2. Tutup paksa koneksi MQTT & semua koneksi HTTP/MJPEG yang masih menggantung
+  if (mqttClient) {
+    mqttClient.end(true);
+  }
+  
+  if (typeof httpServer !== 'undefined' && httpServer) {
+    if (typeof httpServer.closeAllConnections === 'function') {
+      httpServer.closeAllConnections();
+    }
+    httpServer.close(() => process.exit(0));
+  }
+
+  // 3. Pengaman: paksa keluar maksimal dalam 1 detik jika masih ada handle tersisa
+  setTimeout(() => process.exit(0), 1000).unref();
+}
+
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGTERM', () => shutdown('SIGTERM'));

@@ -16,6 +16,9 @@ Peningkatan dibanding versi sebelumnya
               timestamp +07:00), auto-reconnect MQTT non-blocking.
   Bukti QC  : foto frame + bounding box + ID botol NOTGOOD disimpan otomatis ke
               <folder sesi>/notgood_snapshots/ (matikan dengan --no-notgood-snapshot).
+  Live view : HTTP MJPEG ringan (--stream-port, default 8081; 0 = nonaktif) di
+              http://0.0.0.0:<port>/video_feed. JPEG hanya di-encode saat ada client
+              yang menonton, sehingga CPU 0% ketika preview tidak dipakai.
 
 Contoh
   python count_openvino_v2.py --model best_openvino_model --source 0 --show
@@ -45,12 +48,15 @@ import json
 import math
 import os
 import queue
+import signal
 import sys
 import threading
 import time
 from collections import deque
 from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import cv2
 import numpy as np
@@ -72,6 +78,7 @@ DEFAULT_CONFIG = {
     "line": "0.6,0,0.6,1",
     "direction": "out",
     "verdict_delay": 3,
+    "stream_port": 8081,
 }
 
 
@@ -617,6 +624,182 @@ def pick_line(frame):
     return f"{x1 / dw:.4f},{y1 / dh:.4f},{x2 / dw:.4f},{y2 / dh:.4f}"
 
 
+# ============================================================ live preview MJPEG
+class PreviewStream:
+    """HTTP MJPEG ringan untuk Web HMI (dipantau lewat bridge port 3001).
+
+    - Server hanya hidup bila port > 0 dan berjalan di daemon thread (bind 0.0.0.0).
+    - Frame anotasi terbaru hanya DISIMPAN (referensi disalin) saat ada client aktif.
+    - Resize maksimal lebar 640px, JPEG quality 65, dibatasi ~12 FPS, dan encoding
+      dikerjakan di thread client -> nol beban CPU saat preview tidak ditonton.
+    """
+
+    def __init__(self, port, max_width=640, fps=12.0, quality=65):
+        try:
+            self.port = int(port)
+        except (TypeError, ValueError):
+            self.port = 0
+        self.max_width = int(max_width)
+        self.interval = 1.0 / max(float(fps), 1.0)
+        self.quality = int(quality)
+        self.active = self.port > 0
+        self._cond = threading.Condition(threading.Lock())
+        self._frame = None
+        self._seq = 0
+        self._clients = 0
+        self._closed = False
+        self._server = None
+        self._thread = None
+
+    # ---------- lifecycle ----------
+    def start(self):
+        if not self.active:
+            print("[preview] MJPEG nonaktif (--stream-port 0)")
+            return False
+        try:
+            server = ThreadingHTTPServer(("0.0.0.0", self.port), self._build_handler())
+        except OSError as e:
+            print(f"[warn] preview MJPEG gagal bind 0.0.0.0:{self.port}: {e}")
+            self.active = False
+            return False
+        server.daemon_threads = True
+        self._server = server
+        self._thread = threading.Thread(target=server.serve_forever,
+                                        kwargs={"poll_interval": 0.2},
+                                        name="preview-http", daemon=True)
+        self._thread.start()
+        print(f"[preview] MJPEG aktif: http://0.0.0.0:{self.port}/video_feed "
+              f"(client {self._clients})")
+        return True
+
+    def close(self):
+        """Hentikan server & lepaskan port (dipanggil dari finally main)."""
+        if self._closed:
+            return
+        self._closed = True
+        with self._cond:
+            self._cond.notify_all()
+        if self._server is not None:
+            try:
+                self._server.shutdown()
+            except Exception:
+                pass
+            try:
+                self._server.server_close()
+            except Exception:
+                pass
+            self._server = None
+        if self.active:
+            print("[preview] MJPEG dihentikan")
+
+    # ---------- data path ----------
+    def publish(self, frame):
+        """Simpan frame anotasi terbaru; tidak melakukan apa pun tanpa penonton."""
+        if not self.active or frame is None or self._clients <= 0:
+            return
+        with self._cond:
+            self._frame = frame.copy()
+            self._seq += 1
+            self._cond.notify_all()
+
+    @property
+    def has_clients(self):
+        """True bila ada client /video_feed yang sedang menonton."""
+        return self._clients > 0
+
+    def _next_frame(self, last_seq):
+        with self._cond:
+            while not self._closed and self._seq == last_seq:
+                if not self._cond.wait(timeout=1.0):
+                    return None, last_seq
+            if self._closed:
+                return None, last_seq
+            return self._frame, self._seq
+
+    def _encode(self, frame):
+        if frame is None:
+            return None
+        h, w = frame.shape[:2]
+        if w > self.max_width:
+            scale = self.max_width / float(w)
+            frame = cv2.resize(frame, (self.max_width, max(1, int(round(h * scale)))),
+                               interpolation=cv2.INTER_AREA)
+        ok, jpg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, self.quality])
+        return jpg.tobytes() if ok else None
+
+    def _serve_client(self, handler):
+        handler.send_response(200)
+        handler.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+        handler.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
+        handler.send_header("Pragma", "no-cache")
+        handler.send_header("Connection", "close")
+        handler.end_headers()
+
+        self._clients += 1
+        last_seq, last_ts = -1, 0.0
+        try:
+            while not self._closed:
+                frame, seq = self._next_frame(last_seq)
+                if frame is None:
+                    if self._closed:
+                        break
+                    continue
+                last_seq = seq
+
+                wait = self.interval - (time.time() - last_ts)
+                if wait > 0:
+                    time.sleep(wait)
+
+                data = self._encode(frame)
+                if data is None:
+                    continue
+                last_ts = time.time()
+
+                handler.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\n")
+                handler.wfile.write(f"Content-Length: {len(data)}\r\n\r\n".encode("ascii"))
+                handler.wfile.write(data)
+                handler.wfile.write(b"\r\n")
+                handler.wfile.flush()
+        except (BrokenPipeError, ConnectionError, OSError):
+            pass
+        finally:
+            self._clients = max(0, self._clients - 1)
+            try:
+                handler.close_connection = True
+            except Exception:
+                pass
+
+    def _build_handler(self):
+        owner = self
+
+        class Handler(BaseHTTPRequestHandler):
+            server_version = "VisionPreview/1.0"
+
+            def log_message(self, fmt, *args):   # jangan banjiri konsol pipeline
+                return
+
+            def do_GET(self):
+                path = urlsplit(self.path).path
+                if path in ("/video_feed", "/video_feed/"):
+                    owner._serve_client(self)
+                    return
+                if path in ("/", "/health"):
+                    body = json.dumps({
+                        "ok": True,
+                        "endpoint": "/video_feed",
+                        "clients": owner._clients,
+                    }).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                self.send_error(404, "Not Found")
+
+        return Handler
+
+
 # ============================================================ MQTT (opsional)
 def mqtt_payload(device_id, total, n_in, n_out, good, notgood, verdict, bottle_id,
                  rate_per_min, fps, latency_ms, timestamp=None):
@@ -786,6 +969,12 @@ def parse_args(argv=None):
     ap.add_argument("--cam-height", type=int, default=480)
     ap.add_argument("--cam-fps", type=int, default=30)
     ap.add_argument("--no-cam-tuning", action="store_true")
+    try:
+        default_stream_port = int(cfg.get("stream_port", 8081))
+    except (TypeError, ValueError):
+        default_stream_port = 8081
+    ap.add_argument("--stream-port", type=int, default=default_stream_port,
+                    help="port HTTP MJPEG preview (0 = nonaktif); default dari vision_config.json")
     ap.add_argument("--out-dir", default="outputs", help="folder induk sesi")
     ap.add_argument("--save", action="store_true", help="simpan video beranotasi")
     ap.add_argument("--save-raw", action="store_true",
@@ -832,10 +1021,25 @@ def parse_args(argv=None):
 # ============================================================ main
 def main():
     args = parse_args()
+
+    # SIGINT/SIGTERM -> KeyboardInterrupt agar blok finally menutup HTTP preview,
+    # writer, kamera, dan MQTT dengan rapi.
+    def _stop_as_interrupt(_signum, _frame):
+        raise KeyboardInterrupt
+
+    for _sig in (getattr(signal, "SIGINT", None), getattr(signal, "SIGTERM", None)):
+        if _sig is None:
+            continue
+        try:
+            signal.signal(_sig, _stop_as_interrupt)
+        except Exception:
+            pass
+
     cfg_file = Path(args.config_path)
     print(f"[info] config: {cfg_file} {'(ditemukan)' if cfg_file.exists() else '(tidak ada, memakai default)'}")
     print(f"[info] default operasional: line={args.line} direction={args.direction} "
-          f"verdict_delay={args.verdict_delay} mqtt={args.mqtt_broker}:{args.mqtt_port}/{args.mqtt_topic}")
+          f"verdict_delay={args.verdict_delay} mqtt={args.mqtt_broker}:{args.mqtt_port}/{args.mqtt_topic} "
+          f"stream_port={args.stream_port}")
     try:
         cv2.ocl.setUseOpenCL(False)   # jangan rebutan iGPU dengan OpenVINO
     except Exception:
@@ -924,6 +1128,10 @@ def main():
     save_ng = not args.no_notgood_snapshot
     mqtt = Mqtt(args.mqtt_broker, args.mqtt_port, args.mqtt_topic, args.device_id,
                 print_payload=args.mqtt_print_payload)
+
+    # ---- live preview MJPEG (opsional; server di daemon thread)
+    preview = PreviewStream(args.stream_port)
+    preview.start()
 
     # ---- sesi / output
     started = datetime.now(WIB)
@@ -1097,7 +1305,7 @@ def main():
         if raw_writer is not None:   # tulis SEBELUM frame digambar, agar benar-benar tanpa anotasi/HUD
             raw_writer.write(frame)
 
-        if draw:
+        if draw or preview.has_clients:
             for tid, t in active.items():
                 x1, y1, x2, y2, cf, cl = t["det"]
                 color = (0, 200, 0) if t["counted"] else (255, 160, 0)
@@ -1116,6 +1324,7 @@ def main():
                 cv2.rectangle(frame, (int(roi[0]), int(roi[1])), (int(roi[2]), int(roi[3])),
                               (255, 255, 0), 1)
             render(frame, final)
+            preview.publish(frame)   # no-op bila tidak ada client / preview nonaktif
 
     # ---- loop utama
     pending, order = {}, []
@@ -1171,6 +1380,7 @@ def main():
             raw_writer.release()
         ev_file.close()
         save_state(final=True)
+        preview.close()
         mqtt.close()
         cv2.destroyAllWindows()
 
@@ -1190,6 +1400,8 @@ def main():
         f"FPS rata2    : {st['processed'] / elapsed:.1f}" if elapsed > 0 else "FPS rata2    : -",
         f"FPS min/max  : {0 if st['min_fps'] > 1e8 else st['min_fps']:.1f} / {st['max_fps']:.1f}",
         f"Latensi rata2: {st['lat']:.0f} ms",
+        (f"Live preview : http://0.0.0.0:{args.stream_port}/video_feed"
+         if preview.active else "Live preview : nonaktif (--stream-port 0)"),
         "",
         f"TOTAL        : {counter.total} (masuk {counter.n_in}, keluar {counter.n_out})",
         f"ID dilepas   : {counter.releases}",

@@ -40,6 +40,7 @@ struktur.txt
 struktur1.txt
 struktur_proyek.md
 *.log
+*.errors.txt
 .DS_Store
 Thumbs.db
 .vscode/

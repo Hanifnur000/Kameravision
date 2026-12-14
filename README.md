@@ -830,6 +830,7 @@ Tabel berikut mencakup seluruh argumen yang didefinisikan di `parse_args()`.
 | `--no-cam-tuning` | mati | Jangan set buffer/lebar/tinggi/FPS kamera. |
 | `--out-dir` | `outputs` | Folder induk sesi. |
 | `--save` | mati | Simpan video beranotasi `annotated.mp4`. |
+| `--save-raw` | mati | Simpan video frame mentah sebelum anotasi/HUD ke `<folder sesi>/raw.mp4`. |
 | `--show` | mati | Tampilkan preview dan aktifkan hotkey. |
 | `--max-frames` | `0` | Berhenti setelah N frame; `0` tanpa batas. |
 

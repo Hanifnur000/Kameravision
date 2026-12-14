@@ -3,8 +3,11 @@ require("dotenv").config();
 const fs = require("fs");
 const path = require("path");
 const http = require("http");
+const { spawn } = require("child_process");
 const mqtt = require("mqtt");
 const BRIDGE_STARTED_AT = Date.now();
+
+const PROJECT_ROOT = path.resolve(__dirname, "..");
 
 // ===================== KONFIGURASI (environment variables) =====================
 function envBool(value, defaultValue) {
@@ -1028,6 +1031,550 @@ function buildCsv(entries) {
   return `\uFEFF${[header, ...rows].join("\r\n")}`;
 }
 
+// ===================== WEB HMI: KONTROL EDGE AI =====================
+const EDGE_SCRIPT = "count_openvino_v2_quality.py";
+const EDGE_LOG_LIMIT = 50;
+const VISION_CONFIG_PATH = path.resolve(
+  __dirname,
+  "..",
+  "vision_config.json",
+);
+
+// Default operasional dipakai saat vision_config.json belum ada atau key hilang.
+const DEFAULT_VISION_CONFIG = {
+  source: "botol360p24fps.mp4",
+  model: "best2_openvino_model",
+  device: "AUTO",
+  line: "0.6,0,0.6,1",
+  direction: "out",
+  verdict_delay: 3,
+  mqtt_broker: "localhost",
+  mqtt_port: 1883,
+  mqtt_topic: "vision/botol/count",
+  device_id: "cam_01",
+  show_window: false,
+  save_video: false,
+  save_raw: false,
+};
+
+const VISION_STRING_KEYS = [
+  "source",
+  "model",
+  "device",
+  "line",
+  "direction",
+  "mqtt_broker",
+  "mqtt_topic",
+  "device_id",
+];
+const VISION_NUMBER_KEYS = ["mqtt_port", "verdict_delay"];
+const VISION_BOOL_KEYS = ["show_window", "save_video", "save_raw"];
+const VISION_REQUIRED_KEYS = [
+  "source",
+  "model",
+  "line",
+  "mqtt_topic",
+  "device_id",
+];
+
+let edgeProcess = null;
+let edgeStatus = "STOPPED";
+let edgeLogs = [];
+
+function readVisionConfig() {
+  const cfg = { ...DEFAULT_VISION_CONFIG };
+  try {
+    if (!fs.existsSync(VISION_CONFIG_PATH)) return cfg;
+    const raw = fs.readFileSync(VISION_CONFIG_PATH, "utf8").trim();
+    if (!raw) return cfg;
+
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      for (const key of Object.keys(DEFAULT_VISION_CONFIG)) {
+        if (parsed[key] !== undefined) cfg[key] = parsed[key];
+      }
+    }
+  } catch (err) {
+    console.error(
+      "[Bridge] Gagal membaca vision_config.json, memakai default:",
+      err.message,
+    );
+  }
+  return cfg;
+}
+
+// Validasi tipe data dari frontend lalu gabungkan dengan konfigurasi berjalan.
+function normalizeVisionConfig(input, base = DEFAULT_VISION_CONFIG) {
+  const source = input && typeof input === "object" && !Array.isArray(input)
+    ? input
+    : null;
+  if (!source) {
+    return { error: "Body konfigurasi harus berupa objek JSON" };
+  }
+
+  const cfg = { ...DEFAULT_VISION_CONFIG, ...base };
+
+  for (const key of VISION_STRING_KEYS) {
+    if (source[key] === undefined) continue;
+    if (typeof source[key] !== "string") {
+      return { error: `Parameter '${key}' harus berupa teks` };
+    }
+    cfg[key] = source[key].trim();
+  }
+
+  for (const key of VISION_NUMBER_KEYS) {
+    if (source[key] === undefined) continue;
+    if (
+      typeof source[key] === "boolean" ||
+      String(source[key]).trim() === ""
+    ) {
+      return { error: `Parameter '${key}' harus berupa angka` };
+    }
+    const value = Number(source[key]);
+    if (!Number.isFinite(value)) {
+      return { error: `Parameter '${key}' harus berupa angka` };
+    }
+    cfg[key] = Math.trunc(value);
+  }
+
+  for (const key of VISION_BOOL_KEYS) {
+    if (source[key] === undefined) continue;
+    if (typeof source[key] !== "boolean") {
+      return { error: `Parameter '${key}' harus berupa boolean` };
+    }
+    cfg[key] = source[key];
+  }
+
+  if (cfg.mqtt_port < 1 || cfg.mqtt_port > 65535) {
+    return { error: "Parameter 'mqtt_port' harus di antara 1 dan 65535" };
+  }
+  if (cfg.verdict_delay < 0) {
+    return { error: "Parameter 'verdict_delay' tidak boleh negatif" };
+  }
+
+  cfg.device = String(cfg.device || "AUTO").toUpperCase();
+  if (!["AUTO", "CPU", "GPU", "NPU"].includes(cfg.device)) {
+    return { error: "Parameter 'device' harus AUTO, CPU, GPU, atau NPU" };
+  }
+
+  cfg.direction = String(cfg.direction || "out").toLowerCase();
+  if (!["any", "in", "out"].includes(cfg.direction)) {
+    return { error: "Parameter 'direction' harus any, in, atau out" };
+  }
+
+  const lineParts = String(cfg.line || "")
+    .split(",")
+    .map((part) => Number(part.trim()));
+  if (
+    lineParts.length !== 4 ||
+    lineParts.some((value) => !Number.isFinite(value))
+  ) {
+    return { error: "Parameter 'line' harus berisi 4 angka: x1,y1,x2,y2" };
+  }
+
+  for (const key of VISION_REQUIRED_KEYS) {
+    if (!String(cfg[key] ?? "").trim()) {
+      return { error: `Parameter '${key}' tidak boleh kosong` };
+    }
+  }
+
+  return { config: cfg };
+}
+
+function writeVisionConfig(cfg) {
+  const tmpFile = `${VISION_CONFIG_PATH}.tmp`;
+  fs.writeFileSync(tmpFile, JSON.stringify(cfg, null, 2), "utf8");
+  fs.renameSync(tmpFile, VISION_CONFIG_PATH);
+}
+
+function pushEdgeLog(line) {
+  const text = String(line ?? "").replace(/\r$/, "");
+  if (!text.trim()) return;
+  edgeLogs.push(text);
+  if (edgeLogs.length > EDGE_LOG_LIMIT) {
+    edgeLogs.splice(0, edgeLogs.length - EDGE_LOG_LIMIT);
+  }
+  broadcast("system_log", { line: text, server_time: new Date().toISOString() });
+}
+
+// stdout/stderr Python tidak selalu berakhir tepat per baris; buffer sisa potongan.
+function pipeEdgeStream(stream) {
+  if (!stream) return;
+  let buffer = "";
+  stream.setEncoding("utf8");
+  stream.on("data", (chunk) => {
+    buffer += chunk;
+    const lines = buffer.split(/\r?\n/);
+    buffer = lines.pop() ?? "";
+    for (const line of lines) pushEdgeLog(line);
+  });
+  stream.on("end", () => {
+    if (buffer) pushEdgeLog(buffer);
+    buffer = "";
+  });
+}
+
+// Path Python cross-platform: venv Windows/Linux, fallback ke interpreter sistem.
+function resolvePythonPath() {
+  const candidates =
+    process.platform === "win32"
+      ? [
+          path.resolve(__dirname, "..", "venv", "Scripts", "python.exe"),
+          path.resolve(__dirname, "..", ".venv", "Scripts", "python.exe"),
+        ]
+      : [
+          path.resolve(__dirname, "..", "venv", "bin", "python"),
+          path.resolve(__dirname, "..", ".venv", "bin", "python"),
+        ];
+
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+
+  return process.platform === "win32" ? "python" : "python3";
+}
+
+function buildEdgeArgs(cfg) {
+  const args = [
+    EDGE_SCRIPT,
+    "--model",
+    cfg.model,
+    "--source",
+    cfg.source,
+    "--device",
+    cfg.device,
+    "--bottle-class",
+    "botol",
+    "--label-class",
+    "label",
+    "--one-way",
+    "--line",
+    cfg.line,
+    "--direction",
+    cfg.direction,
+    "--verdict-delay",
+    String(cfg.verdict_delay),
+    "--mqtt-broker",
+    cfg.mqtt_broker,
+    "--mqtt-port",
+    String(cfg.mqtt_port),
+    "--mqtt-topic",
+    cfg.mqtt_topic,
+    "--device-id",
+    cfg.device_id,
+  ];
+
+  if (cfg.show_window) args.push("--show");
+  if (cfg.save_video) args.push("--save");
+  if (cfg.save_raw) args.push("--save-raw");
+
+  return args;
+}
+
+function startEdgeProcess(cfg) {
+  const pythonPath = resolvePythonPath();
+  const args = buildEdgeArgs(cfg);
+
+  edgeLogs = [];
+  pushEdgeLog(`[bridge] Menjalankan: ${pythonPath} ${args.join(" ")}`);
+
+  const child = spawn(pythonPath, args, {
+    cwd: PROJECT_ROOT,
+    env: { ...process.env, PYTHONUNBUFFERED: "1" },
+    windowsHide: true,
+  });
+
+  edgeProcess = child;
+  edgeStatus = "RUNNING";
+
+  pipeEdgeStream(child.stdout);
+  pipeEdgeStream(child.stderr);
+
+  child.on("error", (err) => {
+    pushEdgeLog(`[bridge] Gagal menjalankan proses Edge AI: ${err.message}`);
+    if (edgeProcess === child) {
+      edgeProcess = null;
+      edgeStatus = "STOPPED";
+    }
+    broadcast("system_status", {
+      status: "STOPPED",
+      pid: null,
+      code: null,
+      error: err.message,
+    });
+  });
+
+  child.on("close", (code, signal) => {
+    pushEdgeLog(
+      `[bridge] Proses Edge AI berhenti (code=${code ?? "-"}${
+        signal ? `, signal=${signal}` : ""
+      }).`,
+    );
+    if (edgeProcess === child) {
+      edgeProcess = null;
+      edgeStatus = "STOPPED";
+    }
+    broadcast("system_status", {
+      status: "STOPPED",
+      pid: null,
+      code,
+      signal: signal ?? null,
+    });
+  });
+
+  // pid baru valid setelah event spawn; jangan siarkan RUNNING untuk spawn gagal.
+  child.once("spawn", () => {
+    if (edgeProcess === child && edgeStatus === "RUNNING") {
+      broadcast("system_status", { status: "RUNNING", pid: child.pid });
+    }
+  });
+
+  return { child, pythonPath, args };
+}
+
+function waitForChildSpawn(child, timeoutMs = 3000) {
+  return new Promise((resolve, reject) => {
+    if (child.pid) {
+      resolve(child.pid);
+      return;
+    }
+
+    let settled = false;
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      child.off("spawn", onSpawn);
+      child.off("error", onError);
+      fn(value);
+    };
+    const onSpawn = () => finish(resolve, child.pid);
+    const onError = (err) => finish(reject, err);
+    const timer = setTimeout(() => finish(resolve, child.pid ?? null), timeoutMs);
+
+    child.once("spawn", onSpawn);
+    child.once("error", onError);
+  });
+}
+
+function readJsonBody(req, limitBytes = 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    let body = "";
+    let done = false;
+
+    req.on("data", (chunk) => {
+      if (done) return;
+      body += chunk.toString();
+      if (body.length > limitBytes) {
+        done = true;
+        reject(new Error("Body request terlalu besar"));
+        req.destroy();
+      }
+    });
+
+    req.on("end", () => {
+      if (done) return;
+      done = true;
+      if (!body.trim()) {
+        resolve({});
+        return;
+      }
+      try {
+        resolve(JSON.parse(body));
+      } catch (err) {
+        reject(new Error("Body bukan JSON valid"));
+      }
+    });
+
+    req.on("error", (err) => {
+      if (done) return;
+      done = true;
+      reject(err);
+    });
+  });
+}
+
+function handleGetSystemConfig(res) {
+  try {
+    sendJson(res, 200, {
+      ok: true,
+      status: edgeStatus,
+      pid: edgeProcess ? edgeProcess.pid ?? null : null,
+      recent_logs: edgeLogs.slice(-EDGE_LOG_LIMIT),
+      config: readVisionConfig(),
+      config_path: VISION_CONFIG_PATH,
+      script: EDGE_SCRIPT,
+      log_limit: EDGE_LOG_LIMIT,
+      server_time: new Date().toISOString(),
+    });
+  } catch (err) {
+    console.error("[Bridge] Gagal membaca konfigurasi sistem:", err.message);
+    sendJson(res, 500, {
+      error: "Gagal membaca konfigurasi sistem",
+      detail: err.message,
+    });
+  }
+}
+
+async function handleSaveSystemConfig(req, res) {
+  let body;
+  try {
+    body = await readJsonBody(req);
+  } catch (err) {
+    sendJson(res, 400, { error: err.message });
+    return;
+  }
+
+  const input =
+    body && typeof body.config === "object" && body.config !== null
+      ? body.config
+      : body;
+  const normalized = normalizeVisionConfig(input, readVisionConfig());
+  if (normalized.error) {
+    sendJson(res, 400, { error: normalized.error });
+    return;
+  }
+
+  try {
+    writeVisionConfig(normalized.config);
+    broadcast("system_config", {
+      config: normalized.config,
+      server_time: new Date().toISOString(),
+    });
+    console.log("[Bridge] vision_config.json diperbarui dari Web HMI.");
+    sendJson(res, 200, { ok: true, config: normalized.config });
+  } catch (err) {
+    console.error("[Bridge] Gagal menyimpan vision_config.json:", err.message);
+    sendJson(res, 500, {
+      error: "Gagal menyimpan konfigurasi",
+      detail: err.message,
+    });
+  }
+}
+
+async function handleStartSystem(req, res) {
+  if (edgeProcess && edgeStatus === "RUNNING") {
+    sendJson(res, 409, {
+      ok: false,
+      status: edgeStatus,
+      pid: edgeProcess.pid ?? null,
+      error: "Sistem inspeksi sudah aktif",
+    });
+    return;
+  }
+
+  let body = {};
+  try {
+    body = await readJsonBody(req);
+  } catch (err) {
+    sendJson(res, 400, { error: err.message });
+    return;
+  }
+
+  const overrides =
+    body && typeof body.config === "object" && body.config !== null
+      ? body.config
+      : body;
+  const normalized = normalizeVisionConfig(overrides || {}, readVisionConfig());
+  if (normalized.error) {
+    sendJson(res, 400, { error: normalized.error });
+    return;
+  }
+
+  let started;
+  try {
+    started = startEdgeProcess(normalized.config);
+  } catch (err) {
+    console.error("[Bridge] Gagal spawn Edge AI:", err.message);
+    edgeProcess = null;
+    edgeStatus = "STOPPED";
+    sendJson(res, 500, {
+      error: "Gagal menjalankan Edge AI",
+      detail: err.message,
+    });
+    return;
+  }
+
+  try {
+    const pid = await waitForChildSpawn(started.child);
+    sendJson(res, 200, {
+      ok: true,
+      status: "RUNNING",
+      pid: pid ?? null,
+      python: started.pythonPath,
+      args: started.args,
+    });
+  } catch (err) {
+    sendJson(res, 500, {
+      error: "Gagal menjalankan Edge AI",
+      detail: err.message,
+    });
+  }
+}
+
+function handleStopSystem(res) {
+  try {
+    const child = edgeProcess;
+
+    if (!child || child.exitCode !== null) {
+      edgeProcess = null;
+      edgeStatus = "STOPPED";
+      sendJson(res, 200, { ok: true, status: "STOPPED", pid: null });
+      return;
+    }
+
+    pushEdgeLog("[bridge] Menghentikan proses Edge AI...");
+
+    if (process.platform === "win32" && child.pid) {
+      // taskkill /T memastikan child OpenCV/OpenVINO ikut berhenti.
+      try {
+        const killer = spawn(
+          "taskkill",
+          ["/pid", String(child.pid), "/T", "/F"],
+          { windowsHide: true },
+        );
+        killer.on("error", () => {
+          try {
+            child.kill();
+          } catch (killErr) {
+            console.error(
+              "[Bridge] Gagal menghentikan Edge AI:",
+              killErr.message,
+            );
+          }
+        });
+      } catch (err) {
+        try {
+          child.kill();
+        } catch (killErr) {
+          console.error(
+            "[Bridge] Gagal menghentikan Edge AI:",
+            killErr.message,
+          );
+        }
+      }
+    } else {
+      try {
+        child.kill("SIGTERM");
+      } catch (err) {
+        console.error("[Bridge] Gagal mengirim SIGTERM:", err.message);
+      }
+    }
+
+    sendJson(res, 200, {
+      ok: true,
+      status: "STOPPED",
+      pid: child.pid ?? null,
+    });
+  } catch (err) {
+    console.error("[Bridge] Gagal menghentikan Edge AI:", err.message);
+    sendJson(res, 500, {
+      error: "Gagal menghentikan Edge AI",
+      detail: err.message,
+    });
+  }
+}
+
 // ===================== HTTP API SERVER =====================
 function sendJson(res, statusCode, payload) {
   res.statusCode = statusCode;
@@ -1239,6 +1786,26 @@ const httpServer = http.createServer(async (req, res) => {
       return;
     }
 
+    if (url.pathname === "/api/system/config" && req.method === "GET") {
+      handleGetSystemConfig(res);
+      return;
+    }
+
+    if (url.pathname === "/api/system/config" && req.method === "POST") {
+      await handleSaveSystemConfig(req, res);
+      return;
+    }
+
+    if (url.pathname === "/api/system/start" && req.method === "POST") {
+      await handleStartSystem(req, res);
+      return;
+    }
+
+    if (url.pathname === "/api/system/stop" && req.method === "POST") {
+      handleStopSystem(res);
+      return;
+    }
+
     if (url.pathname === "/api/session/start" && req.method === "POST") {
       let body = "";
       req.on("data", (chunk) => {
@@ -1274,6 +1841,10 @@ const httpServer = http.createServer(async (req, res) => {
           "GET /api/export (CSV)",
           "POST /api/reset",
           "POST /api/session/start",
+          "GET /api/system/config",
+          "POST /api/system/config",
+          "POST /api/system/start",
+          "POST /api/system/stop",
         ],
       });
       return;
@@ -1302,6 +1873,22 @@ httpServer.listen(API_PORT, () => {
 // ===================== GRACEFUL SHUTDOWN =====================
 function shutdown(signal) {
   console.log(`[Bridge] Menerima ${signal}, menutup layanan...`);
+
+  if (edgeProcess) {
+    try {
+      if (process.platform === "win32" && edgeProcess.pid) {
+        spawn("taskkill", ["/pid", String(edgeProcess.pid), "/T", "/F"], {
+          windowsHide: true,
+        });
+      } else {
+        edgeProcess.kill("SIGTERM");
+      }
+    } catch (err) {
+      console.error("[Bridge] Gagal menghentikan Edge AI:", err.message);
+    }
+    edgeProcess = null;
+    edgeStatus = "STOPPED";
+  }
 
   if (!USE_DATABASE && dirty) saveLogs();
 

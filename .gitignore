@@ -68,3 +68,7 @@ notgood_snapshots/
 bridge/data_log*.json
 !vision/best2_openvino_model/
 !vision/best2_openvino_model/**
+
+bridge/session_archives/*.json
+
+logs/

@@ -21,6 +21,8 @@ export default function Header({
   onMinutesChange,
   onExport,
   onReset,
+  view,
+  onViewChange,
 }) {
   // --- STATE BARU UNTUK MANAJEMEN SESI ---
   const [newSessionId, setNewSessionId] = useState('')
@@ -73,6 +75,26 @@ export default function Header({
           <span className="brand-name">SATORIA</span>
           <span className="brand-sub">Bottle Vision / Production Telemetry</span>
         </div>
+
+        {/* SWITCH MODE: LIVE MONITORING / HMI CONTROL */}
+        <nav className="topbar-views" aria-label="Mode tampilan dashboard">
+          <button
+            type="button"
+            className={`view-btn ${view === 'monitor' ? 'active' : ''}`}
+            onClick={() => onViewChange('monitor')}
+            aria-pressed={view === 'monitor'}
+          >
+            Live Monitoring
+          </button>
+          <button
+            type="button"
+            className={`view-btn ${view === 'hmi' ? 'active' : ''}`}
+            onClick={() => onViewChange('hmi')}
+            aria-pressed={view === 'hmi'}
+          >
+            HMI Control &amp; Setup
+          </button>
+        </nav>
 
         {/* STATUS SECTION - TIDAK BERUBAH */}
         <div className="topbar-status" title={connectionInfo.hint}>

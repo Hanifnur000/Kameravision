@@ -222,8 +222,23 @@ sequenceDiagram
 - Selama sesi aktif, `session_id` pada setiap entri MQTT selalu diisi dari sesi
   bridge, bukan dari payload publisher.
 - REST API untuk logs, summary/stats, export CSV, reset, dan manajemen sesi.
-- SSE untuk update real-time, status MQTT, reset, `session_change`, dan
-  heartbeat.
+- **Web HMI Control (baru):** bridge dapat menjalankan dan menghentikan Edge AI
+  (`count_openvino_v2_quality.py`) serta membaca/menulis `vision_config.json`
+  melalui HTTP API — tanpa membuka terminal:
+  - `GET /api/system/config` — konfigurasi aktif, status `RUNNING`/`STOPPED`,
+    `pid`, dan 50 baris log terakhir.
+  - `POST /api/system/config` — validasi tipe data lalu simpan rapi ke
+    `vision_config.json` (`JSON.stringify(cfg, null, 2)`).
+  - `POST /api/system/start` — jalankan Edge AI dengan `child_process.spawn`
+    (path Python venv dipilih otomatis untuk Windows/Linux, fallback ke
+    `python`/`python3`). Mengembalikan `409` bila proses sudah aktif.
+  - `POST /api/system/stop` — hentikan proses beserta child-nya (`SIGTERM` di
+    Linux, `taskkill /T /F` di Windows).
+  - `stdout`/`stderr` Python ditangkap ke ring buffer 50 baris dan di-stream ke
+    dashboard lewat SSE `system_log`; perubahan status dikirim sebagai SSE
+    `system_status`.
+- SSE untuk update real-time, status MQTT, reset, `session_change`, `system_status`,
+  `system_log`, `system_config`, dan heartbeat.
 - Perhitungan turunan: laju per menit, yield rate, defect rate, tren per menit,
   dan agregasi multi-perangkat.
 - Graceful shutdown pada `SIGINT`/`SIGTERM`: menyimpan buffer JSON yang belum
@@ -248,6 +263,20 @@ sequenceDiagram
   tetapi SSE belum aktif), `Offline`.
 - Tombol **Export CSV** dan **Reset** di header; Reset membuka dialog
   konfirmasi sebelum menghapus data.
+- **Web HMI Control & Setup (baru):** switch di header antara **Live Monitoring**
+  dan **HMI Control & Setup**.
+  - Bar kontrol ringkas **START / STOP** beserta lampu status dan PID tetap
+    terlihat di atas halaman saat memantau angka.
+  - Panel HMI industrial: lampu status besar `RUNNING` (hijau) / `STOPPED`
+    (merah/abu-abu), tombol sentuh **▶ START INSPECTION** dan
+    **■ STOP INSPECTION**.
+  - Form parameter `vision_config.json`: sumber video (preset
+    `botol360p24fps.mp4` / kamera `0`), model OpenVINO, device, garis hitung,
+    arah, verdict delay, broker/port/topic MQTT, device ID, serta toggle
+    `--show`, `--save`, dan `--save-raw`.
+  - Tombol **💾 Simpan Konfigurasi** dengan notifikasi toast.
+  - **Mini Console** collapsible yang menampilkan log Python secara real-time
+    (SSE) atau lewat Refresh, termasuk status inisialisasi model dan FPS.
 - Polling 5 detik sebagai fallback bila SSE tidak tersedia.
 - Format angka dan tanggal Indonesia (`id-ID`).
 
@@ -316,11 +345,14 @@ Kameravision/
 │   │   ├── main.jsx
 │   │   ├── styles.css
 │   │   ├── components/
+│   │   │   ├── ConsoleLog.jsx
 │   │   │   ├── Header.jsx
+│   │   │   ├── HmiControl.jsx
 │   │   │   ├── KpiCards.jsx
 │   │   │   ├── LogTable.jsx
 │   │   │   ├── QualityRatio.jsx
 │   │   │   ├── ResetDialog.jsx
+│   │   │   ├── SystemControlBar.jsx
 │   │   │   └── TrendChart.jsx
 │   │   └── lib/
 │   │       ├── api.js
@@ -690,6 +722,12 @@ arah:
 
 Konfigurasi ini hanya memengaruhi Edge Vision. Bridge membaca topik melalui
 `MQTT_TOPIC`, bukan dari file ini.
+
+Sejak fitur **Web HMI Control**, file yang sama juga menyimpan parameter
+operasional tambahan: `source`, `model`, `device`, `device_id`, `show_window`,
+`save_video`, dan `save_raw`. Key tersebut dipakai bridge saat menjalankan Edge
+AI dari dashboard, lalu diteruskan sebagai argumen CLI ke skrip Python. Skrip
+Python sendiri tetap mengabaikan key yang tidak dikenalnya.
 
 ### F.2 Argumen `run_video_test.ps1`
 
@@ -1133,6 +1171,36 @@ Invoke-RestMethod -Uri "http://localhost:3001/api/summary?minutes=30&limit=10" `
   | ConvertTo-Json -Depth 8
 ```
 
+### G.7 Kontrol Edge AI dari Web HMI
+
+Bridge dan dashboard harus berjalan di mesin yang sama dengan instalasi Python
+(Edge Vision), karena bridge menjalankan skrip Python secara lokal.
+
+1. Buka dashboard, lalu pilih **HMI Control & Setup** pada switch header.
+2. Atur **Sumber Video / Kamera**:
+   - `botol360p24fps.mp4` untuk demo video, atau
+   - `0` untuk kamera USB live.
+3. Sesuaikan model, device, garis hitung, arah, verdict delay, dan MQTT bila
+   perlu, lalu tekan **💾 Simpan Konfigurasi**.
+4. Tekan **▶ START INSPECTION**. Lampu status berubah menjadi **RUNNING** dan
+   PID proses ditampilkan.
+5. Pantau inisialisasi model/FPS pada **Mini Console**. Centang **Tampilkan
+   Jendela Deteksi** bila ingin melihat preview OpenCV (umumnya untuk Windows).
+6. Tekan **■ STOP INSPECTION** untuk menutup proses Python beserta child
+   process OpenCV/OpenVINO.
+
+Catatan:
+
+- Di Linux/headless, matikan **Tampilkan Jendela Deteksi** agar tidak mencoba
+  membuka GUI.
+- Perubahan konfigurasi hanya memengaruhi proses berikutnya; konfigurasi dibaca
+  ulang setiap kali **START INSPECTION** ditekan.
+- Endpoint start menerima override konfigurasi di body (`{ "config": { ... } }`)
+  sehingga pengaturan yang belum disimpan tetap dapat dipakai untuk sesi
+  berjalan.
+- Tombol **START** dinonaktifkan saat proses aktif; bridge mengembalikan `409`
+  bila start dipanggil dua kali.
+
 ---
 
 ## H. Spesifikasi MQTT dan API
@@ -1291,6 +1359,10 @@ Semua endpoint dilayani oleh `bridge/bridge.js` pada port `PORT` (default
 | `GET` | `/api/stream` | Server-Sent Events | — | `text/event-stream` |
 | `GET` | `/api/export` | Unduh CSV | `device`, `limit` | `text/csv` |
 | `POST` | `/api/session/start` | Mulai sesi/shift baru dan arsipkan sesi lama | — (body JSON `{ session_id }`) | JSON object |
+| `GET` | `/api/system/config` | Baca `vision_config.json`, status proses, PID, dan 50 log terakhir | — | JSON object |
+| `POST` | `/api/system/config` | Validasi dan simpan parameter ke `vision_config.json` | — (body JSON parameter) | JSON object |
+| `POST` | `/api/system/start` | Jalankan `count_openvino_v2_quality.py` | — (body opsional `{ config }`) | JSON object; `409` bila sudah aktif |
+| `POST` | `/api/system/stop` | Hentikan proses Edge AI dan child process | — | JSON object |
 | `POST` | `/api/reset` | Hapus data | `device` | JSON |
 | `DELETE` | `/api/reset` | Hapus data | `device` | JSON |
 | `OPTIONS` | semua path | Preflight CORS | — | `204`, tanpa body |

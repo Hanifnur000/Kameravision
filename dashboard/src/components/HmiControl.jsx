@@ -1,0 +1,312 @@
+import { useState } from 'react'
+import ConsoleLog from './ConsoleLog'
+
+const DEVICE_OPTIONS = ['AUTO', 'CPU', 'GPU', 'NPU']
+const DIRECTION_OPTIONS = [
+  { value: 'out', label: 'out (keluar garis)' },
+  { value: 'in', label: 'in (masuk garis)' },
+  { value: 'any', label: 'any (dua arah)' },
+]
+
+function Field({ label, hint, wide, children }) {
+  return (
+    <label className={`hmi-field ${wide ? 'is-wide' : ''}`}>
+      <span className="hmi-label">{label}</span>
+      {children}
+      {hint && <span className="hmi-hint">{hint}</span>}
+    </label>
+  )
+}
+
+function Toggle({ checked, onChange, label, description, flag }) {
+  return (
+    <label className="hmi-toggle">
+      <input type="checkbox" checked={Boolean(checked)} onChange={onChange} />
+      <span className="hmi-toggle-text">
+        <b>{label}</b>
+        <em>{description}</em>
+      </span>
+      <code className="hmi-flag">{flag}</code>
+    </label>
+  )
+}
+
+export default function HmiControl({
+  config,
+  system,
+  busy,
+  saving,
+  onChange,
+  onSave,
+  onReload,
+  onRefreshLogs,
+  onStart,
+  onStop,
+}) {
+  const [consoleOpen, setConsoleOpen] = useState(true)
+  const running = system?.status === 'RUNNING'
+  const cfg = config ?? {}
+  const loaded = Boolean(config)
+
+  const update = (key, value) => {
+    if (!config) return
+    onChange({ ...config, [key]: value })
+  }
+
+  const handleSubmit = (event) => {
+    event.preventDefault()
+    if (!config) return
+    onSave(config)
+  }
+
+  return (
+    <div className="hmi-grid">
+      <section className="panel hmi-panel">
+        <div className="panel-header">
+          <div className="panel-heading">
+            <h2>HMI Control &amp; Setup</h2>
+            <p>Kontrol Edge AI dan parameter vision_config.json tanpa terminal</p>
+          </div>
+          <span className={`badge ${running ? 'good' : 'neutral'}`}>
+            {running ? 'RUNNING' : 'STANDBY'}
+          </span>
+        </div>
+
+        <div className="panel-body">
+          <div className={`hmi-status-row ${running ? 'is-running' : 'is-stopped'}`}>
+            <div className="hmi-status-main">
+              <span className={`hmi-lamp ${running ? 'running' : 'stopped'}`} aria-hidden="true" />
+              <div className="hmi-status-copy">
+                <span className={`hmi-status-title ${running ? 'is-running' : 'is-stopped'}`}>
+                  {running ? 'RUNNING' : 'STOPPED / STANDBY'}
+                </span>
+                <span className="hmi-status-sub">
+                  {running
+                    ? `Proses Edge AI aktif · PID ${system?.pid ?? '—'}`
+                    : 'Edge AI tidak berjalan · siap dijalankan'}
+                </span>
+              </div>
+            </div>
+
+            <div className="hmi-buttons">
+              <button
+                type="button"
+                className="btn btn-run"
+                onClick={onStart}
+                disabled={busy || running}
+              >
+                ▶ START INSPECTION
+              </button>
+              <button
+                type="button"
+                className="btn btn-stop"
+                onClick={onStop}
+                disabled={busy || !running}
+              >
+                ■ STOP INSPECTION
+              </button>
+            </div>
+          </div>
+
+          {!loaded ? (
+            <div className="hmi-loading">Memuat konfigurasi vision_config.json…</div>
+          ) : (
+            <form className="hmi-form" onSubmit={handleSubmit}>
+              <span className="hmi-section-title">Sumber Video &amp; Model</span>
+
+              <Field
+                label="Sumber Video / Kamera"
+                hint='Gunakan "0" untuk kamera USB live, atau path file video / URL RTSP.'
+                wide
+              >
+                <div className="hmi-input-row">
+                  <input
+                    type="text"
+                    className="input hmi-input"
+                    value={cfg.source ?? ''}
+                    onChange={(event) => update('source', event.target.value)}
+                    placeholder="botol360p24fps.mp4 atau 0"
+                    spellCheck="false"
+                  />
+                  <div className="hmi-presets">
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm hmi-preset"
+                      onClick={() => update('source', 'botol360p24fps.mp4')}
+                    >
+                      Video demo
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm hmi-preset"
+                      onClick={() => update('source', '0')}
+                    >
+                      Kamera live
+                    </button>
+                  </div>
+                </div>
+              </Field>
+
+              <Field label="Model OpenVINO" hint="Folder model atau file .xml">
+                <input
+                  type="text"
+                  className="input hmi-input"
+                  value={cfg.model ?? ''}
+                  onChange={(event) => update('model', event.target.value)}
+                  placeholder="best2_openvino_model"
+                  spellCheck="false"
+                />
+              </Field>
+
+              <Field label="Device" hint="AUTO memilih GPU/CPU terbaik yang tersedia">
+                <select
+                  className="select hmi-input"
+                  value={cfg.device ?? 'AUTO'}
+                  onChange={(event) => update('device', event.target.value)}
+                >
+                  {DEVICE_OPTIONS.map((option) => (
+                    <option key={option} value={option}>
+                      {option}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+
+              <span className="hmi-section-title">Garis Hitung &amp; Verdict</span>
+
+              <Field label="Koordinat Garis Hitung" hint="Format x1,y1,x2,y2 (relatif 0–1 atau piksel)">
+                <input
+                  type="text"
+                  className="input hmi-input"
+                  value={cfg.line ?? ''}
+                  onChange={(event) => update('line', event.target.value)}
+                  placeholder="0.6,0,0.6,1"
+                  spellCheck="false"
+                />
+              </Field>
+
+              <Field label="Verdict Delay" hint="Jumlah frame penundaan vonis setelah melewati garis">
+                <input
+                  type="number"
+                  min="0"
+                  step="1"
+                  className="input hmi-input"
+                  value={cfg.verdict_delay ?? ''}
+                  onChange={(event) => update('verdict_delay', event.target.value)}
+                />
+              </Field>
+
+              <Field label="Arah Hitung">
+                <select
+                  className="select hmi-input"
+                  value={cfg.direction ?? 'out'}
+                  onChange={(event) => update('direction', event.target.value)}
+                >
+                  {DIRECTION_OPTIONS.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+
+              <span className="hmi-section-title">MQTT &amp; Identitas Perangkat</span>
+
+              <Field label="MQTT Broker" hint="localhost untuk lokal atau IP server pabrik">
+                <input
+                  type="text"
+                  className="input hmi-input"
+                  value={cfg.mqtt_broker ?? ''}
+                  onChange={(event) => update('mqtt_broker', event.target.value)}
+                  placeholder="localhost"
+                  spellCheck="false"
+                />
+              </Field>
+
+              <Field label="MQTT Port">
+                <input
+                  type="number"
+                  min="1"
+                  max="65535"
+                  step="1"
+                  className="input hmi-input"
+                  value={cfg.mqtt_port ?? ''}
+                  onChange={(event) => update('mqtt_port', event.target.value)}
+                />
+              </Field>
+
+              <Field label="MQTT Topic" hint="Harus cocok dengan wildcard bridge vision/+/count">
+                <input
+                  type="text"
+                  className="input hmi-input"
+                  value={cfg.mqtt_topic ?? ''}
+                  onChange={(event) => update('mqtt_topic', event.target.value)}
+                  placeholder="vision/botol/count"
+                  spellCheck="false"
+                />
+              </Field>
+
+              <Field label="Device ID" hint="ID unik kamera pada payload MQTT">
+                <input
+                  type="text"
+                  className="input hmi-input"
+                  value={cfg.device_id ?? ''}
+                  onChange={(event) => update('device_id', event.target.value)}
+                  placeholder="cam_01"
+                  spellCheck="false"
+                />
+              </Field>
+
+              <span className="hmi-section-title">Opsi Tampilan &amp; Rekaman</span>
+
+              <div className="hmi-toggles">
+                <Toggle
+                  checked={cfg.show_window}
+                  onChange={(event) => update('show_window', event.target.checked)}
+                  label="Tampilkan Jendela Deteksi"
+                  description="Sangat berguna saat demo di Windows; matikan untuk mode headless di Linux."
+                  flag="--show"
+                />
+                <Toggle
+                  checked={cfg.save_video}
+                  onChange={(event) => update('save_video', event.target.checked)}
+                  label="Simpan Video Anotasi"
+                  description="Menyimpan annotated.mp4 pada folder sesi outputs/run_*."
+                  flag="--save"
+                />
+                <Toggle
+                  checked={cfg.save_raw}
+                  onChange={(event) => update('save_raw', event.target.checked)}
+                  label="Simpan Video Mentah"
+                  description="Menyimpan raw.mp4 sebelum anotasi dan HUD."
+                  flag="--save-raw"
+                />
+              </div>
+
+              <div className="hmi-actions">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={onReload}
+                  disabled={saving || busy}
+                >
+                  Muat Ulang
+                </button>
+                <button type="submit" className="btn btn-primary" disabled={saving || busy}>
+                  {saving ? 'Menyimpan…' : '💾 Simpan Konfigurasi'}
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
+      </section>
+
+      <ConsoleLog
+        logs={system?.logs ?? []}
+        open={consoleOpen}
+        onToggle={() => setConsoleOpen((value) => !value)}
+        onRefresh={onRefreshLogs}
+      />
+    </div>
+  )
+}

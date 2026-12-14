@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import Header from './components/Header'
+import HmiControl from './components/HmiControl'
 import KpiCards from './components/KpiCards'
 import LogTable from './components/LogTable'
 import QualityRatio from './components/QualityRatio'
 import ResetDialog from './components/ResetDialog'
+import SystemControlBar from './components/SystemControlBar'
 import TrendChart from './components/TrendChart'
 import {
   API_BASE_URL,
@@ -11,7 +13,11 @@ import {
   STREAM_URL,
   buildExportUrl,
   fetchSummary,
+  fetchSystemConfig,
   resetLogs,
+  saveSystemConfig,
+  startSystemInspection,
+  stopSystemInspection,
 } from './lib/api'
 import { formatNumber } from './lib/format'
 
@@ -30,6 +36,15 @@ export default function App() {
   const [resetting, setResetting] = useState(false)
   const [toast, setToast] = useState(null)
 
+  // --- Web HMI: kontrol Edge AI dan konfigurasi vision_config.json ---
+  const [view, setView] = useState('monitor')
+  const [system, setSystem] = useState({ status: 'STOPPED', pid: null, logs: [] })
+  const [systemConfig, setSystemConfig] = useState(null)
+  const [systemBusy, setSystemBusy] = useState(false)
+  const [savingConfig, setSavingConfig] = useState(false)
+
+  const configLoadedRef = useRef(false)
+
   const requestRef = useRef(0)
   const toastTimer = useRef(null)
   const sseRefreshTimer = useRef(null)
@@ -41,6 +56,127 @@ export default function App() {
   }, [])
 
   useEffect(() => () => clearTimeout(toastTimer.current), [])
+
+  // ===================== WEB HMI: STATE & AKSI =====================
+  const applySystemSnapshot = useCallback((data, { syncConfig = false } = {}) => {
+    if (!data) return
+
+    setSystem({
+      status: data.status === 'RUNNING' ? 'RUNNING' : 'STOPPED',
+      pid: data.pid ?? null,
+      logs: Array.isArray(data.recent_logs) ? data.recent_logs.slice(-50) : [],
+    })
+
+    if (syncConfig && data.config) {
+      setSystemConfig(data.config)
+      configLoadedRef.current = true
+    }
+  }, [])
+
+  const loadSystem = useCallback(async () => {
+    try {
+      const data = await fetchSystemConfig()
+      applySystemSnapshot(data, { syncConfig: !configLoadedRef.current })
+    } catch {
+      // Diamkan: banner koneksi utama sudah menangani kegagalan API.
+    }
+  }, [applySystemSnapshot])
+
+  const refreshSystemStatus = useCallback(async () => {
+    try {
+      const data = await fetchSystemConfig()
+      applySystemSnapshot(data)
+    } catch {
+      // Abaikan kegagalan refresh manual; status lama tetap ditampilkan.
+    }
+  }, [applySystemSnapshot])
+
+  const reloadSystemConfig = useCallback(async () => {
+    try {
+      const data = await fetchSystemConfig()
+      applySystemSnapshot(data, { syncConfig: true })
+      showToast('Konfigurasi vision_config.json dimuat ulang.', 'info')
+    } catch (err) {
+      const detail =
+        err?.response?.data?.error || err?.message || 'Gagal memuat konfigurasi sistem.'
+      showToast(detail, 'error')
+    }
+  }, [applySystemSnapshot, showToast])
+
+  const handleStartInspection = useCallback(async () => {
+    setSystemBusy(true)
+    try {
+      const data = await startSystemInspection(systemConfig)
+      setSystem((current) => ({
+        ...current,
+        status: 'RUNNING',
+        pid: data?.pid ?? current.pid,
+      }))
+      showToast('Inspeksi dimulai — Edge AI berjalan.', 'success')
+      await loadSystem()
+    } catch (err) {
+      const detail =
+        err?.response?.data?.error ||
+        err?.message ||
+        'Gagal menjalankan Edge AI pada bridge.'
+      showToast(detail, 'error')
+      await loadSystem()
+    } finally {
+      setSystemBusy(false)
+    }
+  }, [systemConfig, loadSystem, showToast])
+
+  const handleStopInspection = useCallback(async () => {
+    setSystemBusy(true)
+    try {
+      await stopSystemInspection()
+      setSystem((current) => ({ ...current, status: 'STOPPED', pid: null }))
+      showToast('Inspeksi dihentikan — proses Edge AI ditutup.', 'success')
+      await loadSystem()
+    } catch (err) {
+      const detail =
+        err?.response?.data?.error ||
+        err?.message ||
+        'Gagal menghentikan Edge AI pada bridge.'
+      showToast(detail, 'error')
+      await loadSystem()
+    } finally {
+      setSystemBusy(false)
+    }
+  }, [loadSystem, showToast])
+
+  const handleSaveConfig = useCallback(
+    async (nextConfig) => {
+      setSavingConfig(true)
+      try {
+        const data = await saveSystemConfig(nextConfig)
+        setSystemConfig(data?.config ?? nextConfig)
+        configLoadedRef.current = true
+        showToast('Konfigurasi tersimpan ke vision_config.json.', 'success')
+      } catch (err) {
+        const detail =
+          err?.response?.data?.error ||
+          err?.message ||
+          'Gagal menyimpan konfigurasi ke bridge.'
+        showToast(detail, 'error')
+      } finally {
+        setSavingConfig(false)
+      }
+    },
+    [showToast],
+  )
+
+  // Polling ringan status proses Edge AI; konfigurasi disinkronkan sekali saat API hidup.
+  useEffect(() => {
+    loadSystem()
+    const timer = setInterval(() => loadSystem(), REFRESH_MS)
+    return () => clearInterval(timer)
+  }, [loadSystem])
+
+  // Saat berpindah ke HMI, pastikan status/log terbaru langsung terlihat.
+  useEffect(() => {
+    if (view === 'hmi') loadSystem()
+  }, [view, loadSystem])
 
   const load = useCallback(async () => {
     const requestId = requestRef.current + 1
@@ -123,6 +259,43 @@ export default function App() {
     source.addEventListener('update', triggerRefresh)
     source.addEventListener('reset', triggerRefresh)
     source.addEventListener('status', triggerRefresh)
+
+    // Status proses Edge AI dari Web HMI (RUNNING / STOPPED beserta PID).
+    const handleSystemStatus = (event) => {
+      let payload = null
+      try {
+        payload = event.data ? JSON.parse(event.data) : null
+      } catch {
+        payload = null
+      }
+      if (!payload) return
+
+      setSystem((current) => ({
+        ...current,
+        status: payload.status === 'RUNNING' ? 'RUNNING' : 'STOPPED',
+        pid: payload.pid ?? null,
+      }))
+    }
+
+    // Baris log stdout/stderr Python yang di-stream bridge.
+    const handleSystemLog = (event) => {
+      let payload = null
+      try {
+        payload = event.data ? JSON.parse(event.data) : null
+      } catch {
+        return
+      }
+      const line = payload?.line
+      if (!line) return
+
+      setSystem((current) => ({
+        ...current,
+        logs: [...current.logs, line].slice(-50),
+      }))
+    }
+
+    source.addEventListener('system_status', handleSystemStatus)
+    source.addEventListener('system_log', handleSystemLog)
     source.addEventListener('session_change', handleSessionChange)
 
     return () => {
@@ -200,6 +373,8 @@ export default function App() {
         onMinutesChange={setMinutes}
         onExport={handleExport}
         onReset={() => setResetOpen(true)}
+        view={view}
+        onViewChange={setView}
       />
 
       <div className="app">
@@ -218,20 +393,47 @@ export default function App() {
           </div>
         )}
 
-        <main className="app-main" aria-busy={initialLoading}>
-          <KpiCards totals={totals} />
-
-          <div className="charts-grid">
-            <TrendChart trend={trend} minutes={minutes} />
-            <QualityRatio totals={totals} />
-          </div>
-
-          <LogTable
-            logs={logs}
-            scopeKey={`${device}:${scopeDevice ?? ''}:${sessionId ?? ''}`}
-            limit={LOG_LIMIT}
+        {view === 'monitor' && (
+          <SystemControlBar
+            status={system.status}
+            pid={system.pid}
+            busy={systemBusy}
+            onStart={handleStartInspection}
+            onStop={handleStopInspection}
           />
-        </main>
+        )}
+
+        {view === 'monitor' ? (
+          <main className="app-main" aria-busy={initialLoading}>
+            <KpiCards totals={totals} />
+
+            <div className="charts-grid">
+              <TrendChart trend={trend} minutes={minutes} />
+              <QualityRatio totals={totals} />
+            </div>
+
+            <LogTable
+              logs={logs}
+              scopeKey={`${device}:${scopeDevice ?? ''}:${sessionId ?? ''}`}
+              limit={LOG_LIMIT}
+            />
+          </main>
+        ) : (
+          <main className="app-main" aria-busy={initialLoading}>
+            <HmiControl
+              config={systemConfig}
+              system={system}
+              busy={systemBusy}
+              saving={savingConfig}
+              onChange={setSystemConfig}
+              onSave={handleSaveConfig}
+              onReload={reloadSystemConfig}
+              onRefreshLogs={refreshSystemStatus}
+              onStart={handleStartInspection}
+              onStop={handleStopInspection}
+            />
+          </main>
+        )}
 
         <footer className="app-footer">
           <span className="footer-item">

@@ -1210,6 +1210,479 @@ code {
   color: var(--ink);
 }
 
+/* ===================== WEB HMI: VIEW SWITCH ===================== */
+.topbar-views {
+  display: inline-flex;
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  overflow: hidden;
+  background: var(--surface-muted);
+}
+
+.view-btn {
+  height: 30px;
+  padding: 0 12px;
+  border: 0;
+  border-left: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.view-btn:first-child {
+  border-left: 0;
+}
+
+.view-btn:hover {
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.view-btn.active {
+  background: var(--ink);
+  color: #ffffff;
+}
+
+.view-btn:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: -2px;
+}
+
+/* ===================== WEB HMI: COMPACT CONTROL BAR ===================== */
+.system-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--muted-light);
+  border-radius: var(--radius-panel);
+}
+
+.system-bar.is-running {
+  border-left-color: var(--good-chart);
+}
+
+.system-bar.is-stopped {
+  border-left-color: var(--muted-light);
+}
+
+.system-bar-state {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.lamp {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--muted-light);
+  flex-shrink: 0;
+}
+
+.lamp.running {
+  background: #22c55e;
+  box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.18);
+}
+
+.lamp.stopped {
+  background: var(--muted-light);
+  box-shadow: 0 0 0 3px rgba(148, 163, 184, 0.18);
+}
+
+.system-bar-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.system-bar-label {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.system-bar-value {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.system-bar-value.is-running {
+  color: var(--good);
+}
+
+.system-bar-value.is-stopped {
+  color: var(--muted);
+}
+
+.system-bar-pid {
+  font-family: var(--font-ui);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0;
+  color: var(--muted-light);
+}
+
+.system-bar-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.btn-run,
+.btn-stop {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 34px;
+  padding: 0 16px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  color: #ffffff;
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 0.12s ease,
+    border-color 0.12s ease;
+}
+
+.btn-run {
+  background: #15803d;
+  border-color: #15803d;
+}
+
+.btn-run:hover:not(:disabled) {
+  background: #166534;
+  border-color: #166534;
+}
+
+.btn-stop {
+  background: #b91c1c;
+  border-color: #b91c1c;
+}
+
+.btn-stop:hover:not(:disabled) {
+  background: #991b1b;
+  border-color: #991b1b;
+}
+
+.btn-run:focus-visible,
+.btn-stop:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+.btn-run:disabled,
+.btn-stop:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* ===================== WEB HMI: CONTROL PANEL ===================== */
+.hmi-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.hmi-loading {
+  padding: 26px 8px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.hmi-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 14px;
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+}
+
+.hmi-status-row.is-running {
+  background: var(--good-bg);
+  border-color: var(--good-border);
+}
+
+.hmi-status-main {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
+.hmi-lamp {
+  width: 56px;
+  height: 56px;
+  flex-shrink: 0;
+  border: 4px solid var(--muted-light);
+  border-radius: 50%;
+  background: #cbd5e1;
+}
+
+.hmi-lamp.running {
+  background: #22c55e;
+  border-color: #15803d;
+  box-shadow:
+    0 0 0 5px rgba(34, 197, 94, 0.15),
+    0 0 18px rgba(34, 197, 94, 0.5);
+}
+
+.hmi-lamp.stopped {
+  background: #cbd5e1;
+  border-color: var(--muted-light);
+}
+
+.hmi-status-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.hmi-status-title {
+  font-family: var(--font-mono);
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.hmi-status-title.is-running {
+  color: var(--good);
+}
+
+.hmi-status-title.is-stopped {
+  color: var(--bad);
+}
+
+.hmi-status-sub {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.hmi-buttons {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.hmi-buttons .btn-run,
+.hmi-buttons .btn-stop {
+  height: 52px;
+  padding: 0 20px;
+  font-size: 13px;
+}
+
+/* Form konfigurasi vision_config.json */
+.hmi-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 14px;
+  margin-top: 16px;
+}
+
+.hmi-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.hmi-field.is-wide {
+  grid-column: 1 / -1;
+}
+
+.hmi-label {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.hmi-input {
+  width: 100%;
+  height: 34px;
+}
+
+.hmi-hint {
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: var(--muted-light);
+}
+
+.hmi-section-title {
+  grid-column: 1 / -1;
+  margin-top: 4px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-soft);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink);
+}
+
+.hmi-form > .hmi-section-title:first-of-type {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+
+.hmi-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.hmi-input-row .hmi-input {
+  flex: 1 1 220px;
+}
+
+.hmi-presets {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.hmi-preset {
+  height: 26px;
+}
+
+.hmi-toggles {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.hmi-toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 9px 12px;
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  cursor: pointer;
+}
+
+.hmi-toggle:hover {
+  border-color: var(--muted-light);
+}
+
+.hmi-toggle input {
+  width: 15px;
+  height: 15px;
+  margin: 2px 0 0;
+  flex-shrink: 0;
+  accent-color: var(--good);
+  cursor: pointer;
+}
+
+.hmi-toggle-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.hmi-toggle-text b {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.hmi-toggle-text em {
+  font-style: normal;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.hmi-flag {
+  margin-left: auto;
+  align-self: center;
+  flex-shrink: 0;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.hmi-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+/* Mini console log Edge AI */
+.console-panel .panel-header {
+  align-items: center;
+}
+
+.console-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.console-body {
+  max-height: 560px;
+  min-height: 240px;
+  overflow: auto;
+  padding: 10px 12px;
+  background: #0f172a;
+  border-radius: 0 0 var(--radius-panel) var(--radius-panel);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1.6;
+  color: #cbd5e1;
+}
+
+.console-line {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.console-empty {
+  margin: 0;
+  color: #64748b;
+}
+
 /* ===================== RESPONSIVE ===================== */
 /* Header: 1366–1439px (laptop 14") tidak cukup untuk brand + status + 6 kontrol
    dalam satu baris, jadi status turun ke baris sendiri sebelum terjadi overflow. */
@@ -1266,6 +1739,10 @@ code {
     grid-template-columns: minmax(0, 1fr);
   }
 
+  .hmi-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .kpi-strip {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -1292,6 +1769,14 @@ code {
   .topbar-inner {
     padding: 10px 12px;
     gap: 10px;
+  }
+
+  .topbar-views {
+    width: 100%;
+  }
+
+  .view-btn {
+    flex: 1;
   }
 
   .topbar-brand {
@@ -1356,6 +1841,35 @@ code {
 
   .panel-body {
     padding: 12px;
+  }
+
+  .hmi-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .hmi-buttons {
+    width: 100%;
+  }
+
+  .hmi-buttons .btn-run,
+  .hmi-buttons .btn-stop {
+    flex: 1;
+  }
+
+  .system-bar-actions {
+    width: 100%;
+  }
+
+  .system-bar-actions .btn {
+    flex: 1;
+  }
+
+  .hmi-actions {
+    flex-direction: column;
+  }
+
+  .hmi-actions .btn {
+    width: 100%;
   }
 
   .chart-wrap {

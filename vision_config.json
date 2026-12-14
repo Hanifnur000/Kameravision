@@ -1,8 +1,15 @@
 {
-  "mqtt_broker": "192.168.232.196",
-  "mqtt_port": 1883,
-  "mqtt_topic": "vision/botol/count",
+  "source": "botol360p24fps.mp4",
+  "model": "best2_openvino_model",
+  "device": "AUTO",
   "line": "0.6,0,0.6,1",
   "direction": "out",
-  "verdict_delay": 3
+  "verdict_delay": 3,
+  "mqtt_broker": "localhost",
+  "mqtt_port": 1883,
+  "mqtt_topic": "vision/botol/count",
+  "device_id": "cam_01",
+  "show_window": true,
+  "save_video": false,
+  "save_raw": false
 }

@@ -34,4 +34,35 @@ export function buildExportUrl({ device = 'auto' } = {}) {
   return `${API_BASE_URL}/api/export${query ? `?${query}` : ''}`
 }
 
+export async function fetchSystemConfig({ signal } = {}) {
+  const response = await axios.get(`${API_BASE_URL}/api/system/config`, {
+    timeout: 8000,
+    signal,
+  })
+  return response.data
+}
+
+export async function saveSystemConfig(config) {
+  const response = await axios.post(`${API_BASE_URL}/api/system/config`, config, {
+    timeout: 10000,
+  })
+  return response.data
+}
+
+export async function startSystemInspection(config) {
+  const response = await axios.post(
+    `${API_BASE_URL}/api/system/start`,
+    config ? { config } : {},
+    { timeout: 15000 },
+  )
+  return response.data
+}
+
+export async function stopSystemInspection() {
+  const response = await axios.post(`${API_BASE_URL}/api/system/stop`, null, {
+    timeout: 15000,
+  })
+  return response.data
+}
+
 export const STREAM_URL = `${API_BASE_URL}/api/stream`

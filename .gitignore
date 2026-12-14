@@ -49,6 +49,7 @@ outputs/
 runs/
 bridge/data_log.json*
 bridge/*.bak
+bridge/session_archives/
 session-*.md
 
 # Folder kerja / model pretrained yang tidak ikut repositori

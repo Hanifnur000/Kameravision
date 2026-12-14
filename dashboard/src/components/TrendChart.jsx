@@ -61,7 +61,7 @@ export default function TrendChart({ trend = [], minutes = 30 }) {
             <BarChart data={data} margin={{ top: 8, right: 4, left: 0, bottom: 0 }} barGap={2}>
               <CartesianGrid
                 strokeDasharray="3 4"
-                stroke="#E2E8F0"
+                stroke="#E2E6EC"
                 vertical={false}
               />
               <XAxis

@@ -212,8 +212,18 @@ sequenceDiagram
   menjadi `data_log.json.corrupt-<epoch>` dan bridge mulai dengan buffer kosong.
 - Backup otomatis **sebelum reset penuh** dalam mode JSON:
   `data_log.backup-<timestamp>.json`. Reset per perangkat tidak membuat backup.
-- REST API untuk logs, summary/stats, export CSV, dan reset.
-- SSE untuk update real-time, status MQTT, reset, dan heartbeat.
+- Manajemen sesi/shift: `DEFAULT_SESSION_ID` (default `SHIFT_1`) menentukan sesi
+  aktif saat bridge start. `POST /api/session/start` dengan body
+  `{ "session_id": "SHIFT_PAGI" }` akan mengarsipkan buffer sesi lama ke
+  `bridge/session_archives/archive_<sesi>_<timestamp>.json` (bila buffer tidak
+  kosong), mengosongkan buffer, lalu menyiarkan SSE `session_change`. Pada mode
+  JSON, `bridge/data_log.json` langsung ditulis ulang dengan buffer kosong;
+  pada mode PostgreSQL, riwayat shift tidak dihapus dari database.
+- Selama sesi aktif, `session_id` pada setiap entri MQTT selalu diisi dari sesi
+  bridge, bukan dari payload publisher.
+- REST API untuk logs, summary/stats, export CSV, reset, dan manajemen sesi.
+- SSE untuk update real-time, status MQTT, reset, `session_change`, dan
+  heartbeat.
 - Perhitungan turunan: laju per menit, yield rate, defect rate, tren per menit,
   dan agregasi multi-perangkat.
 - Graceful shutdown pada `SIGINT`/`SIGTERM`: menyimpan buffer JSON yang belum
@@ -230,10 +240,14 @@ sequenceDiagram
   `GOOD` / `NOTGOOD`, pagination 25 baris, dan tombol muat lebih banyak.
 - Pemilih perangkat: `Auto (aktif terakhir)`, `Semua perangkat`, atau perangkat
   tertentu.
+- Kontrol sesi/shift: input **Shift / Batch** dan tombol **Mulai Sesi** yang
+  mengirim `POST /api/session/start`. Saat SSE `session_change` diterima, KPI,
+  tren, dan log sesi lama langsung dikosongkan lalu dimuat ulang dari sesi baru
+  tanpa reload halaman.
 - Status koneksi: `Connecting`, `Live` (SSE aktif), `Polling` (API terjangkau
   tetapi SSE belum aktif), `Offline`.
-- Ekspor CSV melalui bridge.
-- Dialog konfirmasi reset data.
+- Tombol **Export CSV** dan **Reset** di header; Reset membuka dialog
+  konfirmasi sebelum menghapus data.
 - Polling 5 detik sebagai fallback bila SSE tidak tersedia.
 - Format angka dan tanggal Indonesia (`id-ID`).
 
@@ -276,6 +290,7 @@ repositori bersih.
 ```text
 Kameravision/
 ├── venv/                              # Virtual environment Python (runtime/generated)
+├── .venv/                             # Virtual environment Python alternatif (runtime/generated)
 ├── ov_cache/                          # Cache kompilasi OpenVINO (runtime/generated)
 ├── outputs/                           # Folder sesi Edge Vision (runtime/generated)
 ├── best2_openvino_model/              # Model OpenVINO yang disertakan
@@ -289,6 +304,7 @@ Kameravision/
 │   ├── .env.example                   # Contoh konfigurasi environment
 │   ├── .env                           # Konfigurasi lokal (ignored, tidak di-commit)
 │   ├── data_log.json                  # Buffer data mode JSON (runtime/generated)
+│   ├── session_archives/              # Arsip sesi/shift lama (runtime/generated)
 │   └── node_modules/                  # Dependensi npm (runtime/generated)
 ├── dashboard/                         # Dashboard React + Vite
 │   ├── index.html
@@ -871,6 +887,7 @@ Semua variabel bersifat opsional karena memiliki default di `bridge.js`. File
 | `CORS_ORIGIN` | `*` | `*` | Tidak | Nilai header `Access-Control-Allow-Origin`. |
 | `MQTT_URL` | `mqtt://localhost:1883` | `mqtt://192.168.232.196:1883` | Tidak | URL broker MQTT. |
 | `MQTT_TOPIC` | `vision/+/count` | `vision/+/count` | Tidak | Topik subscription. Wildcard `+` cocok dengan satu level, sehingga `vision/botol/count` ikut terbaca. |
+| `DEFAULT_SESSION_ID` | `SHIFT_1` | `SHIFT_1` | Tidak | ID sesi/shift aktif saat bridge start. Dapat diganti lewat `POST /api/session/start`. |
 | `DB_USER` | `admin` | `admin` | Tidak* | User PostgreSQL; hanya dipakai bila `USE_DATABASE=true`. |
 | `DB_HOST` | `localhost` | `localhost` | Tidak* | Host PostgreSQL. |
 | `DB_NAME` | `pabrik_infus` | `pabrik_infus` | Tidak* | Nama database. |
@@ -1272,6 +1289,7 @@ Semua endpoint dilayani oleh `bridge/bridge.js` pada port `PORT` (default
 | `GET` | `/api/stats` | Alias `/api/summary` | `device`, `minutes`, `limit` | JSON object |
 | `GET` | `/api/stream` | Server-Sent Events | — | `text/event-stream` |
 | `GET` | `/api/export` | Unduh CSV | `device`, `limit` | `text/csv` |
+| `POST` | `/api/session/start` | Mulai sesi/shift baru dan arsipkan sesi lama | — (body JSON `{ session_id }`) | JSON object |
 | `POST` | `/api/reset` | Hapus data | `device` | JSON |
 | `DELETE` | `/api/reset` | Hapus data | `device` | JSON |
 | `OPTIONS` | semua path | Preflight CORS | — | `204`, tanpa body |
@@ -1302,7 +1320,8 @@ Respons:
     "GET /api/summary",
     "GET /api/stream (SSE)",
     "GET /api/export (CSV)",
-    "POST /api/reset"
+    "POST /api/reset",
+    "POST /api/session/start"
   ]
 }
 ```
@@ -1343,7 +1362,7 @@ Contoh respons:
     "rate_per_min": 43.1,
     "fps": 29.75,
     "latency_ms": 22,
-    "session_id": null,
+    "session_id": "SHIFT_1",
     "timestamp": "2026-12-10T07:03:29.456Z"
   }
 ]
@@ -1393,6 +1412,7 @@ lengkap):
 {
   "generated_at": "2026-12-10T07:05:00.000Z",
   "server_time": "2026-12-10T07:05:00.000Z",
+  "session_id": "SHIFT_1",
   "uptime_seconds": 3600,
   "mqtt": {
     "connected": true,
@@ -1441,7 +1461,7 @@ lengkap):
       "latency_ms": 22,
       "last_verdict": "NOTGOOD",
       "last_bottle_id": "121",
-      "session_id": null,
+      "session_id": "SHIFT_1",
       "first_seen": "2026-12-10T06:00:00.000Z",
       "last_seen": "2026-12-10T07:04:58.000Z",
       "entries": 121
@@ -1477,6 +1497,7 @@ Detail field penting:
 | Field | Makna |
 | --- | --- |
 | `generated_at`, `server_time` | Waktu respons dibuat. |
+| `session_id` | ID sesi/shift aktif di bridge saat ringkasan dibuat. |
 | `uptime_seconds` | Lama bridge berjalan. |
 | `mqtt.connected` | Status koneksi bridge ke broker. |
 | `mqtt.last_message_at` | Waktu pesan MQTT valid terakhir. |
@@ -1528,6 +1549,7 @@ Event yang tersedia:
 | `update` | `{ entry }` | Setiap payload MQTT valid diterima dan disimpan. |
 | `status` | `{ mqtt_connected }` | Saat koneksi MQTT terbentuk atau tertutup. |
 | `reset` | `{ cleared, scope, server_time }` | Setelah reset data berhasil. |
+| `session_change` | `{ session_id, server_time }` | Setelah sesi/shift baru dimulai lewat `POST /api/session/start`. |
 
 Heartbeat berupa komentar SSE setiap 20 detik:
 
@@ -1550,8 +1572,10 @@ Cara frontend mengonsumsi:
 - `onopen` mengubah status menjadi `Live`.
 - `onerror` mengubah status menjadi `Polling`/tidak live; EventSource mencoba
   reconnect.
-- Listener `update`, `reset`, dan `status` memicu `fetchSummary()` setelah
-  debounce 250 ms.
+- Listener `update`, `reset`, `status`, dan `session_change` memicu
+  `fetchSummary()` setelah debounce 250 ms. Khusus `session_change`, dashboard
+  lebih dahulu memperbarui `session_id` aktif dan mengosongkan KPI/tren/log sesi
+  lama.
 - Polling `GET /api/summary` tetap berjalan setiap 5 detik sebagai fallback.
 - Event `hello` tidak didaftarkan secara eksplisit oleh `App.jsx`, tetapi
   koneksi tetap ditandai live melalui `onopen`.
@@ -1635,7 +1659,48 @@ Invoke-RestMethod -Method Post -Uri "http://localhost:3001/api/reset"
 Respons error reset: HTTP `503` dengan
 `{ "error": "Gagal reset data", "detail": "..." }`.
 
-#### H.2.8 Format error umum
+#### H.2.8 `POST /api/session/start`
+
+Memulai sesi/shift baru.
+
+Body JSON:
+
+| Field | Default | Keterangan |
+| --- | --- | --- |
+| `session_id` | `SESSION_<epoch>` | ID sesi baru. Bila tidak diisi, bridge membuat ID otomatis. |
+
+Perilaku:
+
+- Bila buffer berisi data, buffer sesi lama ditulis ke
+  `bridge/session_archives/archive_<sesi>_<timestamp>.json`.
+- Buffer in-memory dikosongkan sehingga ringkasan, tren, dan log berikutnya
+  hanya berisi data sesi baru.
+- Mode JSON: `data_log.json` langsung ditulis ulang berisi buffer kosong. Mode
+  PostgreSQL tidak menghapus baris `production_logs`, sehingga riwayat shift
+  tetap aman di database.
+- Sesi aktif diganti dan event SSE `session_change`
+  (`{ session_id, server_time }`) disiarkan ke dashboard.
+- Memanggil ID yang sama dengan sesi aktif tidak mengubah apa pun; respons tetap
+  `200` dengan `session_id` sesi aktif.
+
+Contoh:
+
+```powershell
+Invoke-RestMethod -Method Post -Uri "http://localhost:3001/api/session/start" `
+  -ContentType "application/json" `
+  -Body '{"session_id":"SHIFT_PAGI"}'
+```
+
+Respons:
+
+```json
+{
+  "ok": true,
+  "session_id": "SHIFT_PAGI"
+}
+```
+
+#### H.2.9 Format error umum
 
 ```json
 {

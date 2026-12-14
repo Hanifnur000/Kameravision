@@ -21,6 +21,7 @@
   --bad-bg: #fef2f2;
   --bad-border: #fecaca;
   --bad-chart: #ef4444;
+  --bad-row: #fdf7f7;
 
   --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial,
     sans-serif;
@@ -134,6 +135,7 @@ code {
   padding: 0 24px;
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 20px;
 }
 
@@ -228,8 +230,11 @@ code {
 .topbar-controls {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  row-gap: 8px;
   gap: 10px;
   margin-left: auto;
+  min-width: 0;
 }
 
 .field {
@@ -275,6 +280,56 @@ code {
 .select:focus-visible {
   outline: 2px solid var(--ink);
   outline-offset: 1px;
+}
+
+/* Text input mengikuti metrik kontrol .select tanpa padding panah dropdown */
+.input {
+  height: 30px;
+  min-width: 0;
+  padding: 0 9px;
+  border: 1px solid var(--border-input);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.input::placeholder {
+  color: var(--muted-light);
+  font-weight: 500;
+  letter-spacing: 0.02em;
+}
+
+.input:hover:not(:disabled) {
+  border-color: var(--muted-light);
+}
+
+.input:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 1px;
+}
+
+.input:disabled {
+  background: var(--surface-muted);
+  color: var(--muted);
+  cursor: not-allowed;
+}
+
+.input-session {
+  width: 148px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.session-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .topbar-actions {
@@ -334,6 +389,18 @@ code {
   border-color: var(--muted-light);
 }
 
+/* Aksi destruktif: tetap ringan sesuai Swiss Industrial Light */
+.btn-danger {
+  background: var(--surface);
+  border-color: var(--bad-border);
+  color: var(--bad);
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: var(--bad-bg);
+  border-color: var(--bad);
+}
+
 .btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
@@ -386,6 +453,7 @@ code {
 }
 
 .metric-value {
+  min-width: 0;
   font-size: clamp(26px, 2.4vw, 34px);
   font-weight: 600;
   line-height: 1.05;
@@ -397,6 +465,7 @@ code {
 }
 
 .metric-unit {
+  flex-shrink: 0;
   font-size: 11px;
   font-weight: 500;
   color: var(--muted);
@@ -759,6 +828,10 @@ code {
   overflow: auto;
 }
 
+.log-panel {
+  overflow: hidden;
+}
+
 .log-table {
   width: 100%;
   min-width: 760px;
@@ -795,6 +868,15 @@ code {
 
 .log-table tbody tr:hover td {
   background: var(--surface-muted);
+}
+
+/* Baris NOTGOOD: penanda halus tanpa gradient/shadow */
+.log-table tbody tr.row-bad td {
+  background: var(--bad-row);
+}
+
+.log-table tbody tr.row-bad:hover td {
+  background: var(--bad-bg);
 }
 
 .log-table .num {
@@ -1129,17 +1211,13 @@ code {
 }
 
 /* ===================== RESPONSIVE ===================== */
-@media (max-width: 1280px) {
-  .status-sync {
-    display: none;
-  }
-}
-
-@media (max-width: 1120px) {
+/* Header: 1366–1439px (laptop 14") tidak cukup untuk brand + status + 6 kontrol
+   dalam satu baris, jadi status turun ke baris sendiri sebelum terjadi overflow. */
+@media (max-width: 1440px) {
   .topbar-inner {
-    flex-wrap: wrap;
-    padding: 8px 16px;
-    row-gap: 8px;
+    padding-top: 8px;
+    padding-bottom: 8px;
+    row-gap: 6px;
   }
 
   .topbar-status {
@@ -1149,6 +1227,37 @@ code {
 
   .topbar-controls {
     margin-left: auto;
+  }
+}
+
+@media (max-width: 1280px) {
+  .status-sync {
+    display: none;
+  }
+}
+
+@media (max-width: 1120px) {
+  .topbar-inner {
+    padding: 8px 16px;
+    row-gap: 8px;
+  }
+
+  .topbar-brand {
+    padding-right: 0;
+    border-right: 0;
+  }
+
+  .topbar-controls {
+    order: 2;
+    width: 100%;
+    margin-left: 0;
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+
+  .topbar-status {
+    order: 3;
+    width: 100%;
   }
 }
 
@@ -1227,6 +1336,18 @@ code {
 
   .topbar-actions .btn {
     flex: 1;
+  }
+
+  .session-group {
+    width: 100%;
+  }
+
+  .session-group .btn {
+    flex-shrink: 0;
+  }
+
+  .input-session {
+    width: 100%;
   }
 
   .panel-header {

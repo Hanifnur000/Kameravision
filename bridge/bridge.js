@@ -4,11 +4,15 @@ const fs = require("fs");
 const path = require("path");
 const http = require("http");
 const mqtt = require("mqtt");
+const BRIDGE_STARTED_AT = Date.now();
 
 // ===================== KONFIGURASI (environment variables) =====================
 function envBool(value, defaultValue) {
-  if (value === undefined || value === null || value === "") return defaultValue;
-  return ["1", "true", "yes", "on"].includes(String(value).trim().toLowerCase());
+  if (value === undefined || value === null || value === "")
+    return defaultValue;
+  return ["1", "true", "yes", "on"].includes(
+    String(value).trim().toLowerCase(),
+  );
 }
 
 function envInt(value, defaultValue) {
@@ -33,7 +37,61 @@ const DB_CONFIG = {
 const LOG_FILE = path.join(__dirname, "data_log.json");
 const MAX_BUFFER_ENTRIES = envInt(process.env.MAX_BUFFER_ENTRIES, 5000);
 const FLUSH_INTERVAL_MS = envInt(process.env.FLUSH_INTERVAL_MS, 2000);
-const BRIDGE_STARTED_AT = Date.now();
+
+// ===================== MANAJEMEN SESI =====================
+let currentSessionId = process.env.DEFAULT_SESSION_ID || "SHIFT_1"; // Default sesi awal
+const SESSION_BACKUP_DIR = path.join(__dirname, "session_archives");
+
+// Pastikan folder arsip ada
+if (!fs.existsSync(SESSION_BACKUP_DIR)) {
+  fs.mkdirSync(SESSION_BACKUP_DIR);
+}
+
+function startNewSession(newSessionId) {
+  if (!newSessionId || newSessionId === currentSessionId) return;
+
+  console.log(
+    `[Bridge] Memulai sesi baru: ${newSessionId}. Mengarsipkan sesi lama...`,
+  );
+
+  // 1. Simpan buffer saat ini ke file arsip jika tidak kosong
+  if (logs.length > 0) {
+    const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const archiveName = `archive_${currentSessionId}_${timestamp}.json`;
+    const archivePath = path.join(SESSION_BACKUP_DIR, archiveName);
+
+    try {
+      fs.writeFileSync(archivePath, JSON.stringify(logs, null, 2), "utf8");
+      console.log(
+        `[Bridge] Sesi '${currentSessionId}' diarsipkan ke: ${archiveName}`,
+      );
+    } catch (err) {
+      console.error("[Bridge] Gagal mengarsipkan sesi:", err.message);
+    }
+  }
+
+  // 2. Reset buffer memori
+  logs.splice(0, logs.length);
+
+  // 3. Sinkronkan persistensi lokal tepat setelah arsip selesai ditulis.
+  //    Mode JSON: tulis ulang data_log.json dengan buffer kosong.
+  //    Mode PostgreSQL: jangan hapus riwayat shift di database.
+  if (USE_DATABASE) {
+    dirty = false;
+  } else {
+    saveLogs();
+  }
+
+  // 4. Update ID sesi aktif
+  currentSessionId = newSessionId;
+  console.log(`[Bridge] Sesi aktif sekarang: ${currentSessionId}`);
+
+  // 5. Broadcast ke dashboard bahwa sesi berubah
+  broadcast("session_change", {
+    session_id: currentSessionId,
+    server_time: new Date().toISOString(),
+  });
+}
 
 // ===================== UTILITAS UMUM =====================
 // Ambil nilai pertama yang terisi (0 tetap dianggap valid) dari beberapa nama key.
@@ -58,7 +116,8 @@ function toInteger(value) {
 }
 
 function round(value, digits = 1) {
-  if (value === null || value === undefined || !Number.isFinite(value)) return null;
+  if (value === null || value === undefined || !Number.isFinite(value))
+    return null;
   const factor = 10 ** digits;
   return Math.round(value * factor) / factor;
 }
@@ -91,7 +150,9 @@ function normalizeTimestamp(value) {
   }
 
   if (value instanceof Date) {
-    return Number.isNaN(value.getTime()) ? new Date().toISOString() : value.toISOString();
+    return Number.isNaN(value.getTime())
+      ? new Date().toISOString()
+      : value.toISOString();
   }
 
   if (typeof value === "number" && Number.isFinite(value)) {
@@ -111,7 +172,10 @@ function normalizeTimestamp(value) {
     if (!Number.isNaN(date.getTime())) return date.toISOString();
   }
 
-  console.warn("[Bridge] Timestamp tidak valid, memakai waktu sekarang:", value);
+  console.warn(
+    "[Bridge] Timestamp tidak valid, memakai waktu sekarang:",
+    value,
+  );
   return new Date().toISOString();
 }
 
@@ -159,7 +223,9 @@ function normalizeEntry(raw, topic) {
     pick(raw, "device_id", "counter_id", "device", "camera_id") ??
     (topic ? topic.split("/")[1] : "unknown");
 
-  const goodCount = toInteger(pick(raw, "good_count", "good", "good_total", "ok_count"));
+  const goodCount = toInteger(
+    pick(raw, "good_count", "good", "good_total", "ok_count"),
+  );
   const notGoodCount = toInteger(
     pick(
       raw,
@@ -173,7 +239,9 @@ function normalizeEntry(raw, topic) {
     ),
   );
 
-  let totalCount = toInteger(pick(raw, "total_count", "total", "total_passed", "count"));
+  let totalCount = toInteger(
+    pick(raw, "total_count", "total", "total_passed", "count"),
+  );
 
   // Jika publisher hanya mengirim rincian kualitas, total diturunkan dari GOOD + NOTGOOD.
   if (totalCount === null && goodCount !== null && notGoodCount !== null) {
@@ -197,21 +265,31 @@ function normalizeEntry(raw, topic) {
     device_id: clip(deviceId, 64),
     total_count: totalCount,
     in_count: toInteger(pick(raw, "in_count", "in", "in_total", "count_in")),
-    out_count: toInteger(pick(raw, "out_count", "out", "out_total", "count_out")),
+    out_count: toInteger(
+      pick(raw, "out_count", "out", "out_total", "count_out"),
+    ),
     good_count: goodCount,
     notgood_count: notGoodCount,
     verdict: clip(
-      normalizeVerdict(pick(raw, "verdict", "status", "quality", "label", "result")),
+      normalizeVerdict(
+        pick(raw, "verdict", "status", "quality", "label", "result"),
+      ),
       32,
     ),
     bottle_id: clip(pick(raw, "bottle_id", "id", "track_id", "object_id"), 64),
-    rate_per_min: safeRate(toFiniteNumber(pick(raw, "rate_per_min", "ppm", "rate", "bpm"))),
+    rate_per_min: safeRate(
+      toFiniteNumber(pick(raw, "rate_per_min", "ppm", "rate", "bpm")),
+    ),
     fps: toFiniteNumber(pick(raw, "fps")),
     latency_ms: safeRate(
-      toFiniteNumber(pick(raw, "latency_ms", "latency", "inference_ms", "infer_ms")),
+      toFiniteNumber(
+        pick(raw, "latency_ms", "latency", "inference_ms", "infer_ms"),
+      ),
     ),
-    session_id: clip(pick(raw, "session_id", "session"), 128),
-    timestamp: normalizeTimestamp(pick(raw, "timestamp", "time", "ts", "datetime", "created_at")),
+    session_id: clip(currentSessionId, 128),
+    timestamp: normalizeTimestamp(
+      pick(raw, "timestamp", "time", "ts", "datetime", "created_at"),
+    ),
   };
 }
 
@@ -227,7 +305,9 @@ if (USE_DATABASE) {
     console.error("[Bridge] PostgreSQL pool error (idle client):", err.message);
   });
 } else {
-  console.log("[Bridge] USE_DATABASE=false: mode console + file JSON (tanpa PostgreSQL)");
+  console.log(
+    "[Bridge] USE_DATABASE=false: mode console + file JSON (tanpa PostgreSQL)",
+  );
 }
 
 // Migrasi ringan & idempoten: aman dijalankan pada database lama yang belum
@@ -343,7 +423,10 @@ function loadExistingLogs() {
           `[Bridge] data_log.json korup (${parseErr.message}), dipindahkan ke ${path.basename(backup)}`,
         );
       } catch (renameErr) {
-        console.error("[Bridge] data_log.json korup dan gagal dipindahkan:", renameErr.message);
+        console.error(
+          "[Bridge] data_log.json korup dan gagal dipindahkan:",
+          renameErr.message,
+        );
       }
       return;
     }
@@ -408,7 +491,9 @@ async function loadLogsFromDatabase() {
     }
 
     logs.splice(0, logs.length, ...loaded);
-    console.log(`[Bridge] Memuat ${logs.length} entri dari PostgreSQL ke buffer statistik`);
+    console.log(
+      `[Bridge] Memuat ${logs.length} entri dari PostgreSQL ke buffer statistik`,
+    );
   } catch (err) {
     console.error("[Bridge] Gagal memuat riwayat PostgreSQL:", err.message);
   }
@@ -431,12 +516,16 @@ function sortByTimestamp(entries) {
 }
 
 function sumNullable(values) {
-  const present = values.filter((v) => v !== null && v !== undefined && Number.isFinite(v));
+  const present = values.filter(
+    (v) => v !== null && v !== undefined && Number.isFinite(v),
+  );
   return present.length ? present.reduce((acc, v) => acc + v, 0) : null;
 }
 
 function avgNullable(values) {
-  const present = values.filter((v) => v !== null && v !== undefined && Number.isFinite(v));
+  const present = values.filter(
+    (v) => v !== null && v !== undefined && Number.isFinite(v),
+  );
   if (!present.length) return null;
   return present.reduce((acc, v) => acc + v, 0) / present.length;
 }
@@ -453,7 +542,10 @@ function latestValue(list, key) {
 // terakhir (aman terhadap reset counter karena hanya delta positif yang dihitung).
 function computeDerivedRate(deviceEntries) {
   const points = sortByTimestamp(deviceEntries)
-    .map((entry) => ({ t: Date.parse(entry.timestamp), total: entry.total_count }))
+    .map((entry) => ({
+      t: Date.parse(entry.timestamp),
+      total: entry.total_count,
+    }))
     .filter((point) => Number.isFinite(point.t));
 
   if (points.length < 2) return null;
@@ -513,7 +605,9 @@ function computeEntryRate(entry) {
 }
 
 function computeDeviceStats(entries, deviceId) {
-  const list = sortByTimestamp(entries.filter((entry) => entry.device_id === deviceId));
+  const list = sortByTimestamp(
+    entries.filter((entry) => entry.device_id === deviceId),
+  );
   if (!list.length) return null;
 
   const latest = list[list.length - 1];
@@ -539,7 +633,8 @@ function computeDeviceStats(entries, deviceId) {
   const qualityBase =
     goodCount !== null && notGoodCount !== null ? goodCount + notGoodCount : 0;
   const yieldRate = qualityBase > 0 ? (goodCount / qualityBase) * 100 : null;
-  const defectRate = qualityBase > 0 ? (notGoodCount / qualityBase) * 100 : null;
+  const defectRate =
+    qualityBase > 0 ? (notGoodCount / qualityBase) * 100 : null;
 
   return {
     device_id: deviceId,
@@ -550,7 +645,9 @@ function computeDeviceStats(entries, deviceId) {
     notgood_count: notGoodCount,
     yield_rate: round(yieldRate),
     defect_rate: round(defectRate),
-    rate_per_min: round(latestValue(list, "rate_per_min") ?? computeDerivedRate(list)),
+    rate_per_min: round(
+      latestValue(list, "rate_per_min") ?? computeDerivedRate(list),
+    ),
     fps: round(latestValue(list, "fps"), 2),
     latency_ms: round(latestValue(list, "latency_ms"), 2),
     last_verdict: latestValue(list, "verdict"),
@@ -616,9 +713,14 @@ function aggregateStats(devicesStats) {
     totals.defect_rate = round((notGood / qualityBase) * 100);
   }
 
-  totals.rate_per_min = round(sumNullable(devicesStats.map((d) => d.rate_per_min)));
+  totals.rate_per_min = round(
+    sumNullable(devicesStats.map((d) => d.rate_per_min)),
+  );
   totals.fps = round(avgNullable(devicesStats.map((d) => d.fps)), 2);
-  totals.latency_ms = round(avgNullable(devicesStats.map((d) => d.latency_ms)), 2);
+  totals.latency_ms = round(
+    avgNullable(devicesStats.map((d) => d.latency_ms)),
+    2,
+  );
   return totals;
 }
 
@@ -665,7 +767,10 @@ function buildTrend(entries, minutes, anchorIso) {
       }
 
       if (entry.notgood_count !== null && previous.notgood_count !== null) {
-        deltaNotGood = Math.max(0, entry.notgood_count - previous.notgood_count);
+        deltaNotGood = Math.max(
+          0,
+          entry.notgood_count - previous.notgood_count,
+        );
       } else if (entry.verdict === "NOTGOOD") {
         deltaNotGood = 1;
       }
@@ -703,7 +808,9 @@ function buildSummary({ device, minutes, limit }) {
   const devicesStats = sortedDevices
     .map((id) => computeDeviceStats(logs, id))
     .filter(Boolean)
-    .sort((a, b) => (Date.parse(b.last_seen) || 0) - (Date.parse(a.last_seen) || 0));
+    .sort(
+      (a, b) => (Date.parse(b.last_seen) || 0) - (Date.parse(a.last_seen) || 0),
+    );
 
   // "auto" / kosong = pilih perangkat utama (paling baru aktif) secara otomatis.
   const isAuto = !device || device === "auto";
@@ -718,7 +825,9 @@ function buildSummary({ device, minutes, limit }) {
   } else if (knownDevice) {
     scopeEntries = logs.filter((entry) => entry.device_id === knownDevice);
   } else if (selectedStats) {
-    scopeEntries = logs.filter((entry) => entry.device_id === selectedStats.device_id);
+    scopeEntries = logs.filter(
+      (entry) => entry.device_id === selectedStats.device_id,
+    );
   } else {
     scopeEntries = [];
   }
@@ -733,13 +842,15 @@ function buildSummary({ device, minutes, limit }) {
       : totalsFromStats(selectedStats);
 
   // Laju & performa vision level sistem (tetap informatif saat mode agregat).
-  const systemRate = device === "all" ? aggregateStats(devicesStats).rate_per_min : null;
+  const systemRate =
+    device === "all" ? aggregateStats(devicesStats).rate_per_min : null;
 
   const safeLimit = Math.min(Math.max(limit, 1), 500);
 
   return {
     generated_at: new Date().toISOString(),
     server_time: new Date().toISOString(),
+    session_id: currentSessionId,
     uptime_seconds: Math.round((Date.now() - BRIDGE_STARTED_AT) / 1000),
     mqtt: {
       connected: mqttClient ? mqttClient.connected : false,
@@ -755,7 +866,12 @@ function buildSummary({ device, minutes, limit }) {
     },
     scope: {
       mode: device === "all" ? "all" : knownDevice ? "device" : "primary",
-      device_id: device === "all" ? null : selectedStats ? selectedStats.device_id : knownDevice,
+      device_id:
+        device === "all"
+          ? null
+          : selectedStats
+            ? selectedStats.device_id
+            : knownDevice,
     },
     device_count: devicesStats.length,
     totals,
@@ -787,7 +903,10 @@ mqttClient.on("message", async (topic, message) => {
   try {
     raw = JSON.parse(message.toString());
   } catch (err) {
-    console.error(`[Bridge] Payload bukan JSON valid dari ${topic}:`, err.message);
+    console.error(
+      `[Bridge] Payload bukan JSON valid dari ${topic}:`,
+      err.message,
+    );
     return;
   }
 
@@ -949,7 +1068,10 @@ function handleSummary(res, url) {
     sendJson(res, 200, buildSummary({ device, minutes, limit }));
   } catch (err) {
     console.error("[Bridge] Gagal membuat ringkasan:", err.message);
-    sendJson(res, 500, { error: "Gagal membuat ringkasan", detail: err.message });
+    sendJson(res, 500, {
+      error: "Gagal membuat ringkasan",
+      detail: err.message,
+    });
   }
 }
 
@@ -995,9 +1117,10 @@ async function handleReset(res, url) {
 
     if (USE_DATABASE && pool) {
       if (scopedDevice) {
-        const result = await pool.query("DELETE FROM production_logs WHERE device_id = $1", [
-          scopedDevice,
-        ]);
+        const result = await pool.query(
+          "DELETE FROM production_logs WHERE device_id = $1",
+          [scopedDevice],
+        );
         cleared = result.rowCount || 0;
       } else {
         await pool.query("TRUNCATE production_logs RESTART IDENTITY");
@@ -1012,9 +1135,14 @@ async function handleReset(res, url) {
             `data_log.backup-${new Date().toISOString().replace(/[:.]/g, "-")}.json`,
           );
           fs.writeFileSync(backup, JSON.stringify(logs, null, 2), "utf8");
-          console.log(`[Bridge] Backup sebelum reset: ${path.basename(backup)}`);
+          console.log(
+            `[Bridge] Backup sebelum reset: ${path.basename(backup)}`,
+          );
         } catch (backupErr) {
-          console.error("[Bridge] Gagal membuat backup sebelum reset:", backupErr.message);
+          console.error(
+            "[Bridge] Gagal membuat backup sebelum reset:",
+            backupErr.message,
+          );
         }
       }
       cleared = scopedDevice
@@ -1023,7 +1151,9 @@ async function handleReset(res, url) {
     }
 
     if (scopedDevice) {
-      const remaining = logs.filter((entry) => entry.device_id !== scopedDevice);
+      const remaining = logs.filter(
+        (entry) => entry.device_id !== scopedDevice,
+      );
       logs.splice(0, logs.length, ...remaining);
     } else {
       logs.splice(0, logs.length);
@@ -1109,6 +1239,24 @@ const httpServer = http.createServer(async (req, res) => {
       return;
     }
 
+    if (url.pathname === "/api/session/start" && req.method === "POST") {
+      let body = "";
+      req.on("data", (chunk) => {
+        body += chunk.toString();
+      });
+      req.on("end", () => {
+        try {
+          const payload = JSON.parse(body);
+          const newId = payload.session_id || `SESSION_${Date.now()}`;
+          startNewSession(newId);
+          sendJson(res, 200, { ok: true, session_id: currentSessionId });
+        } catch (err) {
+          sendJson(res, 400, { error: "Invalid JSON" });
+        }
+      });
+      return;
+    }
+
     if (url.pathname === "/" && req.method === "GET") {
       sendJson(res, 200, {
         status: "Bridge API is running",
@@ -1125,6 +1273,7 @@ const httpServer = http.createServer(async (req, res) => {
           "GET /api/stream (SSE)",
           "GET /api/export (CSV)",
           "POST /api/reset",
+          "POST /api/session/start",
         ],
       });
       return;
@@ -1134,7 +1283,10 @@ const httpServer = http.createServer(async (req, res) => {
   } catch (err) {
     console.error("[Bridge] Request gagal:", err);
     if (!res.headersSent) {
-      sendJson(res, 500, { error: "Internal Server Error", detail: err.message });
+      sendJson(res, 500, {
+        error: "Internal Server Error",
+        detail: err.message,
+      });
     } else {
       res.end();
     }
@@ -1142,7 +1294,9 @@ const httpServer = http.createServer(async (req, res) => {
 });
 
 httpServer.listen(API_PORT, () => {
-  console.log(`[Bridge] HTTP API server running on http://localhost:${API_PORT}`);
+  console.log(
+    `[Bridge] HTTP API server running on http://localhost:${API_PORT}`,
+  );
 });
 
 // ===================== GRACEFUL SHUTDOWN =====================

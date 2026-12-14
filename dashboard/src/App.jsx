@@ -19,6 +19,7 @@ const LOG_LIMIT = 200
 
 export default function App() {
   const [summary, setSummary] = useState(null)
+  const [sessionId, setSessionId] = useState(null)
   const [device, setDevice] = useState('auto')
   const [minutes, setMinutes] = useState(30)
   const [error, setError] = useState(null)
@@ -89,9 +90,40 @@ export default function App() {
       sseRefreshTimer.current = setTimeout(() => loadRef.current(), 250)
     }
 
+    // Sesi/shift baru: sinkronkan state sesi dan kosongkan tampilan sesi lama
+    // sebelum ringkasan sesi baru dimuat ulang.
+    const handleSessionChange = (event) => {
+      let payload = null
+      try {
+        payload = event.data ? JSON.parse(event.data) : null
+      } catch {
+        payload = null
+      }
+
+      const nextSessionId = payload?.session_id ?? null
+      setSessionId(nextSessionId)
+      if (payload?.server_time) setLastSync(payload.server_time)
+
+      setSummary((current) =>
+        current
+          ? {
+              ...current,
+              session_id: nextSessionId,
+              totals: {},
+              trend: [],
+              latest_log: null,
+              recent_logs: [],
+            }
+          : current,
+      )
+
+      triggerRefresh()
+    }
+
     source.addEventListener('update', triggerRefresh)
     source.addEventListener('reset', triggerRefresh)
     source.addEventListener('status', triggerRefresh)
+    source.addEventListener('session_change', handleSessionChange)
 
     return () => {
       clearTimeout(sseRefreshTimer.current)
@@ -106,6 +138,11 @@ export default function App() {
     const exists = (summary.devices ?? []).some((item) => item.device_id === device)
     if (!exists) setDevice('auto')
   }, [summary, device])
+
+  // Sinkronkan sesi/shift aktif dari ringkasan bridge saat halaman pertama dimuat.
+  useEffect(() => {
+    if (summary?.session_id) setSessionId(summary.session_id)
+  }, [summary])
 
   const totals = summary?.totals ?? {}
   const trend = summary?.trend ?? []
@@ -189,7 +226,11 @@ export default function App() {
             <QualityRatio totals={totals} />
           </div>
 
-          <LogTable logs={logs} scopeKey={`${device}:${scopeDevice ?? ''}`} limit={LOG_LIMIT} />
+          <LogTable
+            logs={logs}
+            scopeKey={`${device}:${scopeDevice ?? ''}:${sessionId ?? ''}`}
+            limit={LOG_LIMIT}
+          />
         </main>
 
         <footer className="app-footer">

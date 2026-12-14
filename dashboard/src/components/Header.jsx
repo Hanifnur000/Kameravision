@@ -1,4 +1,6 @@
+import { useState } from 'react'
 import { formatTime } from '../lib/format'
+import { API_BASE_URL } from '../lib/api'
 
 const CONNECTION_STATE = {
   live: { label: 'Live', hint: 'Streaming real-time via SSE' },
@@ -20,6 +22,10 @@ export default function Header({
   onExport,
   onReset,
 }) {
+  // --- STATE BARU UNTUK MANAJEMEN SESI ---
+  const [newSessionId, setNewSessionId] = useState('')
+  const [isStarting, setIsStarting] = useState(false)
+
   const devices = summary?.devices ?? []
   const mqttConnected = summary?.mqtt?.connected ?? null
   const connectionInfo = CONNECTION_STATE[connection] ?? CONNECTION_STATE.connecting
@@ -32,14 +38,43 @@ export default function Header({
         ? 'MQTT Connected'
         : 'MQTT Disconnected'
 
+  // --- HANDLER BARU: KIRIM PERINTAH START SESSION KE BRIDGE ---
+  const handleStartSession = async () => {
+  if (!newSessionId.trim() || isStarting) return
+  
+  setIsStarting(true)
+  try {
+    const res = await fetch(`${API_BASE_URL}/api/session/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session_id: newSessionId }),
+    })
+
+    if (!res.ok) {
+      const errData = await res.json().catch(() => null)
+      alert(`Gagal memulai sesi: ${errData?.error || 'Terjadi kesalahan pada server'}`)
+      return // Jangan kosongkan input jika gagal
+    }
+
+    setNewSessionId('') // Hanya kosongkan jika sukses (200 OK)
+  } catch (err) {
+    console.error('[Header] Gagal menghubungi Bridge:', err)
+    alert('Tidak dapat terhubung ke Bridge. Pastikan server berjalan.')
+  } finally {
+    setIsStarting(false)
+  }
+}
+
   return (
     <header className="topbar">
       <div className="topbar-inner">
+        {/* BRAND SECTION - TIDAK BERUBAH */}
         <div className="topbar-brand">
           <span className="brand-name">SATORIA</span>
           <span className="brand-sub">Bottle Vision / Production Telemetry</span>
         </div>
 
+        {/* STATUS SECTION - TIDAK BERUBAH */}
         <div className="topbar-status" title={connectionInfo.hint}>
           <span className={`status-dot ${connection}`} aria-hidden="true" />
           <span className={`status-live ${connection}`}>{connectionInfo.label}</span>
@@ -48,7 +83,33 @@ export default function Header({
           <span className="status-sync">Sync {formatTime(lastSync)}</span>
         </div>
 
+        {/* CONTROLS SECTION */}
         <div className="topbar-controls">
+          {/* Sesi: input dan aksi dikelompokkan agar sejajar satu baris */}
+          <div className="session-group">
+            <label className="field">
+              <span className="field-label">Shift / Batch</span>
+              <input
+                type="text"
+                placeholder="Contoh: SHIFT_PAGI"
+                value={newSessionId}
+                onChange={(e) => setNewSessionId(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && handleStartSession()}
+                disabled={isStarting}
+                className="input input-session"
+              />
+            </label>
+
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={handleStartSession}
+              disabled={isStarting || !newSessionId.trim()}
+            >
+              {isStarting ? 'Memulai…' : 'Mulai Sesi'}
+            </button>
+          </div>
+
           <label className="field">
             <span className="field-label">Device</span>
             <select
@@ -88,7 +149,8 @@ export default function Header({
             <button type="button" className="btn btn-secondary" onClick={onExport}>
               Export CSV
             </button>
-            <button type="button" className="btn btn-primary" onClick={onReset}>
+
+            <button type="button" className="btn btn-danger" onClick={onReset}>
               Reset
             </button>
           </div>

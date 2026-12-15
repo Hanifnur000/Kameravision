@@ -41,6 +41,78 @@ const LOG_FILE = path.join(__dirname, "data_log.json");
 const MAX_BUFFER_ENTRIES = envInt(process.env.MAX_BUFFER_ENTRIES, 5000);
 const FLUSH_INTERVAL_MS = envInt(process.env.FLUSH_INTERVAL_MS, 2000);
 
+// ===================== FOTO NOTGOOD (snapshot) =====================
+// Edge mengirim foto kecil (base64) di payload MQTT. Bridge menyimpannya sebagai file,
+// lalu entri log hanya membawa URL-nya (bukan base64) supaya data_log.json tetap ringan.
+const SNAPSHOT_DIR = path.join(__dirname, "snapshots");
+const SNAPSHOT_MAX_BYTES = envInt(process.env.SNAPSHOT_MAX_BYTES, 300 * 1024);
+const SNAPSHOT_KEEP = envInt(process.env.SNAPSHOT_KEEP, 1000);
+const SNAPSHOT_URL_RE = /^\/snapshots\/[A-Za-z0-9._-]{1,160}\.jpg$/;
+let snapshotSeq = 0;
+fs.mkdirSync(SNAPSHOT_DIR, { recursive: true });
+
+function normalizeSnapshotUrl(value) {
+  return typeof value === "string" && SNAPSHOT_URL_RE.test(value) ? value : null;
+}
+
+function pruneSnapshots() {
+  if (snapshotSeq % 25 !== 0) return; // cek berkala saja, bukan tiap foto
+  try {
+    const files = fs
+      .readdirSync(SNAPSHOT_DIR)
+      .filter((f) => SNAPSHOT_URL_RE.test(`/snapshots/${f}`))
+      .sort(); // nama diawali timestamp -> urut lama..baru
+    const excess = files.length - SNAPSHOT_KEEP;
+    for (const f of files.slice(0, Math.max(0, excess))) {
+      fs.unlinkSync(path.join(SNAPSHOT_DIR, f));
+    }
+  } catch (err) {
+    console.error("[Bridge] Gagal merapikan folder snapshots:", err.message);
+  }
+}
+
+// Nama file dibuat di sini (bukan dari payload) agar tidak ada path traversal.
+function saveSnapshot(b64, deviceId, bottleId) {
+  if (typeof b64 !== "string" || !b64) return null;
+  if (b64.length > Math.ceil((SNAPSHOT_MAX_BYTES * 4) / 3) + 8) {
+    console.warn("[Bridge] Foto NOTGOOD terlalu besar, diabaikan.");
+    return null;
+  }
+  try {
+    const buf = Buffer.from(b64, "base64");
+    if (buf.length < 4 || buf[0] !== 0xff || buf[1] !== 0xd8 || buf[2] !== 0xff) {
+      console.warn("[Bridge] Foto NOTGOOD bukan JPEG valid, diabaikan.");
+      return null;
+    }
+    const safe = (v) => String(v ?? "x").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32) || "x";
+    snapshotSeq += 1;
+    const name = `${Date.now()}_${snapshotSeq}_${safe(deviceId)}_id${safe(bottleId)}.jpg`;
+    fs.writeFileSync(path.join(SNAPSHOT_DIR, name), buf);
+    pruneSnapshots();
+    return `/snapshots/${name}`;
+  } catch (err) {
+    console.error("[Bridge] Gagal menyimpan foto NOTGOOD:", err.message);
+    return null;
+  }
+}
+
+function handleSnapshot(res, pathname) {
+  if (!SNAPSHOT_URL_RE.test(pathname)) {
+    sendJson(res, 404, { error: "Not Found" });
+    return;
+  }
+  fs.readFile(path.join(SNAPSHOT_DIR, path.basename(pathname)), (err, data) => {
+    if (err) {
+      sendJson(res, 404, { error: "Foto tidak ditemukan" });
+      return;
+    }
+    res.statusCode = 200;
+    res.setHeader("Content-Type", "image/jpeg");
+    res.setHeader("Cache-Control", "public, max-age=86400, immutable");
+    res.end(data);
+  });
+}
+
 // ===================== MANAJEMEN SESI =====================
 let currentSessionId = process.env.DEFAULT_SESSION_ID || "SHIFT_1"; // Default sesi awal
 const SESSION_BACKUP_DIR = path.join(__dirname, "session_archives");
@@ -280,6 +352,7 @@ function normalizeEntry(raw, topic) {
       32,
     ),
     bottle_id: clip(pick(raw, "bottle_id", "id", "track_id", "object_id"), 64),
+    snapshot_url: normalizeSnapshotUrl(pick(raw, "snapshot_url")),
     rate_per_min: safeRate(
       toFiniteNumber(pick(raw, "rate_per_min", "ppm", "rate", "bpm")),
     ),
@@ -913,8 +986,19 @@ mqttClient.on("message", async (topic, message) => {
     return;
   }
 
+  // Foto dikeluarkan dari payload sebelum normalisasi; URL dari publisher tidak dipercaya.
+  const snapshotB64 = raw && typeof raw === "object" ? raw.snapshot_b64 : null;
+  if (raw && typeof raw === "object") {
+    delete raw.snapshot_b64;
+    delete raw.snapshot_url;
+  }
+
   const entry = normalizeEntry(raw, topic);
   if (!entry) return;
+
+  if (snapshotB64 && entry.verdict === "NOTGOOD") {
+    entry.snapshot_url = saveSnapshot(snapshotB64, entry.device_id, entry.bottle_id);
+  }
 
   lastMessageAt = new Date().toISOString();
 
@@ -1855,6 +1939,11 @@ const httpServer = http.createServer(async (req, res) => {
   }
 
   try {
+    if (url.pathname.startsWith("/snapshots/") && req.method === "GET") {
+      handleSnapshot(res, url.pathname);
+      return;
+    }
+
     if (url.pathname === "/api/stream" && req.method === "GET") {
       handleStream(req, res);
       return;

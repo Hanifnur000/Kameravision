@@ -298,8 +298,16 @@ sequenceDiagram
 - Dashboard hanya menampilkan data yang masih berada di buffer bridge (maksimum
   `MAX_BUFFER_ENTRIES`, default 5000). Walaupun PostgreSQL menyimpan lebih
   banyak, API memuat maksimum 5000 entri terbaru saat start.
-- Snapshot NOTGOOD disimpan di laptop Edge Vision dan **tidak** diunggah ke
-  bridge, database, atau dashboard.
+- Snapshot NOTGOOD disimpan di laptop Edge Vision, lalu dikirim sebagai
+  `snapshot_b64` pada payload MQTT (dapat dimatikan dengan `--no-ng-payload`).
+  Bridge menyimpannya sebagai file dan mengisi `snapshot_url`; base64 tidak ikut
+  disimpan ke `data_log.json` maupun database.
+- Foto NOTGOOD dirapikan otomatis (lebar maksimum 480 px, JPEG kualitas 70)
+  sebelum dikirim, sehingga detail kecil pada label bisa memudar.
+- Mode PostgreSQL belum menyimpan `snapshot_url`; galeri foto hanya bekerja pada
+  mode buffer JSON (`USE_DATABASE=false`).
+- Foto lama di `outputs/` tidak otomatis tampil di dashboard; hanya foto yang
+  lewat MQTT setelah fitur ini aktif yang tercatat.
 - Tidak ada retensi otomatis, rotasi log, atau backup berkala pada kedua mode
   penyimpanan (JSON maupun PostgreSQL).
 - Tidak ada mekanisme multi-broker atau failover broker.
@@ -882,6 +890,7 @@ Tabel berikut mencakup seluruh argumen yang didefinisikan di `parse_args()`.
 | `--device-id` | `cam_01` | Nilai `device_id` pada payload. |
 | `--mqtt-print-payload` | mati | Cetak payload JSON ke konsol. |
 | `--no-notgood-snapshot` | mati | Nonaktifkan snapshot NOTGOOD. |
+| `--no-ng-payload` | mati | Jangan kirim foto NOTGOOD lewat MQTT; foto lokal tetap disimpan. |
 
 #### Kualitas mode label
 
@@ -934,6 +943,8 @@ Semua variabel bersifat opsional karena memiliki default di `bridge.js`. File
 | `DB_PORT` | `5432` | `5432` | Tidak* | Port PostgreSQL. |
 | `MAX_BUFFER_ENTRIES` | `5000` | `5000` | Tidak | Maksimum entri in-memory dan maksimum baris yang dimuat/diekspor. |
 | `FLUSH_INTERVAL_MS` | `2000` | `2000` | Tidak | Interval flush `data_log.json` dalam milidetik (hanya mode JSON). |
+| `SNAPSHOT_MAX_BYTES` | `307200` | `307200` | Tidak | Ukuran maksimum foto NOTGOOD yang diterima dari MQTT. Foto lebih besar diabaikan. |
+| `SNAPSHOT_KEEP` | `1000` | `1000` | Tidak | Jumlah maksimum file di `bridge/snapshots/`; file terlama dihapus berkala. |
 
 \* Wajib secara praktik bila `USE_DATABASE=true` dan nilainya berbeda dari
 default.
@@ -975,6 +986,14 @@ Variabel frontend:
 - Nama: `ng_<nomor>_id<track>_<YYYYmmdd_HHMMSS_mmm>.jpg`.
 - Nonaktif dengan `--no-notgood-snapshot` atau switch `-NoNotgoodSnapshot`.
 - Hanya dibuat untuk vonis `NOTGOOD` saat mode kualitas aktif.
+- Foto yang sama (sudah dianotasi) dikirim sebagai `snapshot_b64` pada payload
+  MQTT setelah diperkecil ke lebar maksimum 480 px kualitas 70. Matikan
+  pengiriman dengan `--no-ng-payload` (foto lokal tetap disimpan).
+- Bridge menyimpan foto dari payload ke `bridge/snapshots/` dan mengisi
+  `snapshot_url` pada entri log. Foto lama di `outputs/` tidak otomatis tampil
+  di dashboard karena bridge tidak membaca folder tersebut.
+- Batas bridge: `SNAPSHOT_MAX_BYTES` (default `307200` byte) dan
+  `SNAPSHOT_KEEP` (default `1000` file, yang terlama dihapus).
 
 #### Konfigurasi jaringan
 
@@ -1255,9 +1274,16 @@ Contoh botol NOTGOOD:
   "rate_per_min": 43.1,
   "fps": 29.75,
   "latency_ms": 22.0,
-  "timestamp": "2026-12-10T14:03:29.456+07:00"
+  "timestamp": "2026-12-10T14:03:29.456+07:00",
+  "snapshot_b64": "<base64 JPEG, ±22 ribu karakter>",
+  "snapshot_name": "ng_0004_id121_20261210_140329_456.jpg"
 }
 ```
+
+`snapshot_b64` hanya dikirim Edge → bridge dan **tidak disimpan**. Bridge
+menyimpannya sebagai file lalu menggantinya dengan `snapshot_url`; isi base64
+tidak pernah masuk `data_log.json`, database, atau dashboard. Matikan dengan
+`--no-ng-payload` (foto lokal tetap disimpan).
 
 #### H.1.2 Field payload
 
@@ -1275,6 +1301,8 @@ Contoh botol NOTGOOD:
 | `fps` | float | FPS pemrosesan yang dihaluskan, dua desimal. |
 | `latency_ms` | float | Latensi inferensi rata-rata yang dihaluskan, dua desimal. |
 | `timestamp` | string | Waktu WIB (UTC+7) dalam ISO 8601. Dari `finalize()` memakai presisi milidetik; dari `mqtt_payload()` tanpa timestamp memakai presisi detik. |
+| `snapshot_b64` | string | Opsional, **hanya vonis NOTGOOD**. JPEG base64 hasil `encode_thumb_b64()` (lebar maksimum 480 px, kualitas 70). Tidak ada pada payload GOOD dan tidak disimpan bridge. |
+| `snapshot_name` | string | Opsional, nama file foto lokal Edge; hanya informatif. Bridge tetap membuat nama sendiri. |
 
 Catatan:
 
@@ -1358,6 +1386,7 @@ Semua endpoint dilayani oleh `bridge/bridge.js` pada port `PORT` (default
 | `GET` | `/api/stats` | Alias `/api/summary` | `device`, `minutes`, `limit` | JSON object |
 | `GET` | `/api/stream` | Server-Sent Events | — | `text/event-stream` |
 | `GET` | `/api/export` | Unduh CSV | `device`, `limit` | `text/csv` |
+| `GET` | `/snapshots/<file>.jpg` | Sajikan foto NOTGOOD yang disimpan bridge | — (path file) | `image/jpeg` |
 | `POST` | `/api/session/start` | Mulai sesi/shift baru dan arsipkan sesi lama | — (body JSON `{ session_id }`) | JSON object |
 | `GET` | `/api/system/config` | Baca `vision_config.json`, status proses, PID, dan 50 log terakhir | — | JSON object |
 | `POST` | `/api/system/config` | Validasi dan simpan parameter ke `vision_config.json` | — (body JSON parameter) | JSON object |
@@ -1790,6 +1819,18 @@ Respons:
 
 Endpoint yang tidak dikenal mengembalikan `404`. Untuk reset, kegagalan database
 mengembalikan `503`; endpoint lain yang gagal mengembalikan `500`.
+
+#### H.2.10 `GET /snapshots/<file>.jpg`
+
+Menyajikan foto NOTGOOD yang disimpan bridge di `bridge/snapshots/`.
+
+- Nama file dibuat bridge (`<epoch_ms>_<seq>_<device>_id<bottle>.jpg`); nama dari
+  payload tidak dipakai, sehingga tidak ada path traversal.
+- Respons `200` dengan `Content-Type: image/jpeg` dan
+  `Cache-Control: public, max-age=86400, immutable`.
+- Nama tidak valid atau file tidak ada → `404` JSON.
+- `snapshot_url` pada `GET /api/logs` berisi path ini (mis.
+  `/snapshots/1797303271746_2_cam_01_id26.jpg`).
 
 ---
 

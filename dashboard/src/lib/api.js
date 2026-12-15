@@ -66,5 +66,19 @@ export async function stopSystemInspection() {
   return response.data
 }
 
+export async function fetchNgLogs({ device = 'auto', limit = 60, signal } = {}) {
+  const response = await axios.get(`${API_BASE_URL}/api/logs`, {
+    params: { ...scopeParams(device), verdict: 'NOTGOOD', limit },
+    timeout: 8000,
+    signal,
+  })
+  return response.data
+}
+
+// snapshot_url dari bridge berbentuk path relatif (/snapshots/xxx.jpg).
+export function snapshotSrc(path) {
+  return path ? `${API_BASE_URL}${path}` : null
+}
+
 export const STREAM_URL = `${API_BASE_URL}/api/stream`
 export const VIDEO_FEED_URL = `${API_BASE_URL}/api/video_feed`

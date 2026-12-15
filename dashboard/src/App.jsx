@@ -4,6 +4,7 @@ import HmiControl from './components/HmiControl'
 import KpiCards from './components/KpiCards'
 import LivePreview from './components/LivePreview'
 import LogTable from './components/LogTable'
+import NgGallery from './components/NgGallery'
 import QualityRatio from './components/QualityRatio'
 import ResetDialog from './components/ResetDialog'
 import SystemControlBar from './components/SystemControlBar'
@@ -423,6 +424,8 @@ export default function App() {
               <TrendChart trend={trend} minutes={minutes} />
               <QualityRatio totals={totals} />
             </div>
+
+            <NgGallery device={device} refreshKey={totals.notgood_count ?? 0} />
 
             <LogTable
               logs={logs}

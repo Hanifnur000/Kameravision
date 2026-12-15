@@ -72,3 +72,8 @@ bridge/data_log*.json
 bridge/session_archives/*.json
 
 logs/
+
+bridge/snapshots/
+bridge/session_archives/
+bridge/data_log.json
+bridge/data_log.backup-*.json

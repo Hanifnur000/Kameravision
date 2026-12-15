@@ -1,0 +1,99 @@
+/* Mandiri: memakai rgba/currentColor agar ikut tema terang/gelap dashboard. */
+.ng-gallery {
+  border: 1px solid rgba(127, 127, 127, 0.25);
+  border-radius: 12px;
+  padding: 16px;
+  margin-top: 16px;
+}
+.ng-gallery-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+.ng-gallery-head h2 {
+  font-size: 1rem;
+  margin: 0;
+}
+.ng-gallery-count,
+.ng-gallery-empty {
+  font-size: 0.85rem;
+  opacity: 0.7;
+  margin: 0;
+}
+.ng-gallery-grid {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 12px;
+}
+.ng-card {
+  width: 100%;
+  padding: 0;
+  border: 1px solid rgba(220, 38, 38, 0.55);
+  border-radius: 8px;
+  overflow: hidden;
+  background: rgba(127, 127, 127, 0.08);
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.ng-card:hover,
+.ng-card:focus-visible {
+  border-color: rgb(220, 38, 38);
+  outline: none;
+}
+.ng-card img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+}
+.ng-card-meta {
+  display: flex;
+  justify-content: space-between;
+  padding: 6px 8px;
+  font-size: 0.8rem;
+}
+.ng-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(0, 0, 0, 0.75);
+}
+.ng-modal-body {
+  max-width: min(960px, 100%);
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ng-modal-body img {
+  max-width: 100%;
+  max-height: 78vh;
+  object-fit: contain;
+  border-radius: 8px;
+}
+.ng-modal-caption {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  color: #fff;
+  font-size: 0.9rem;
+}
+.ng-modal-caption button {
+  padding: 6px 14px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.5);
+  background: transparent;
+  color: #fff;
+  cursor: pointer;
+}

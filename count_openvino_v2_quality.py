@@ -43,6 +43,7 @@ MODE KUALITAS (opsional) - hasil: hitungan GOOD dan NOTGOOD terpisah
   untuk NOTGOOD, GOOD/NOTGOOD di HUD, state.json, ringkasan, dan MQTT.
 """
 import argparse
+import base64
 import csv
 import json
 import math
@@ -800,11 +801,25 @@ class PreviewStream:
         return Handler
 
 
+def encode_thumb_b64(img, max_w=480, quality=70):
+    """Perkecil gambar lalu encode JPEG base64 (untuk payload MQTT foto NOTGOOD)."""
+    h, w = img.shape[:2]
+    if w > max_w:
+        img = cv2.resize(img, (max_w, int(round(h * max_w / w))), interpolation=cv2.INTER_AREA)
+    ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, quality])
+    return base64.b64encode(buf.tobytes()).decode("ascii") if ok else None
+
+
 # ============================================================ MQTT (opsional)
 def mqtt_payload(device_id, total, n_in, n_out, good, notgood, verdict, bottle_id,
-                 rate_per_min, fps, latency_ms, timestamp=None):
-    """Payload standar untuk dashboard: satu event = satu botol yang sudah divonis."""
-    return {
+                 rate_per_min, fps, latency_ms, timestamp=None,
+                 snapshot_b64=None, snapshot_name=None):
+    """Payload standar untuk dashboard: satu event = satu botol yang sudah divonis.
+
+    snapshot_b64 hanya ada untuk vonis NOTGOOD (Edge -> bridge; bridge menyimpan file
+    dan menggantinya dengan snapshot_url). Payload GOOD tidak berubah.
+    """
+    payload = {
         "device_id": device_id,
         "total_count": int(total),
         "in_count": int(n_in),
@@ -818,6 +833,11 @@ def mqtt_payload(device_id, total, n_in, n_out, good, notgood, verdict, bottle_i
         "latency_ms": round(float(latency_ms), 2),
         "timestamp": timestamp or datetime.now(WIB).isoformat(timespec="seconds"),
     }
+    if snapshot_b64:
+        payload["snapshot_b64"] = snapshot_b64
+        if snapshot_name:
+            payload["snapshot_name"] = snapshot_name
+    return payload
 
 
 class Mqtt:
@@ -896,7 +916,11 @@ class Mqtt:
 
     def publish(self, payload):
         if self.print_payload:
-            print(f"[mqtt] payload: {json.dumps(payload, ensure_ascii=False)}")
+            shown = payload
+            if isinstance(payload, dict) and payload.get("snapshot_b64"):
+                shown = dict(payload)
+                shown["snapshot_b64"] = f"<{len(shown['snapshot_b64'])} karakter>"
+            print(f"[mqtt] payload: {json.dumps(shown, ensure_ascii=False)}")
         if self.client is None:
             return
         try:
@@ -991,6 +1015,8 @@ def parse_args(argv=None):
                     help="cetak payload JSON ke konsol (untuk uji/audit tanpa broker)")
     ap.add_argument("--no-notgood-snapshot", action="store_true",
                     help="matikan penyimpanan foto otomatis botol NOTGOOD (default: aktif)")
+    ap.add_argument("--no-ng-payload", action="store_true",
+                    help="jangan kirim foto NOTGOOD lewat MQTT; foto lokal tetap disimpan")
     ap.add_argument("--bottle-class", help="[mode label] kelas botol (nama/id)")
     ap.add_argument("--label-class", help="[mode label] kelas label (nama/id)")
     ap.add_argument("--label-min-frames", type=int, default=2,
@@ -1205,11 +1231,15 @@ def main():
 
     held = []   # vonis yang ditunda (--verdict-delay)
 
-    def save_notgood_snapshot(base, t, frame):
-        """Simpan frame + bounding box + ID botol ke <sesi>/notgood_snapshots/."""
+    def save_notgood_snapshot(base, t, frame, want_b64=True):
+        """Simpan frame + bounding box + ID botol ke <sesi>/notgood_snapshots/.
+
+        Kembalikan (path_atau_None, b64_atau_None). Base64 tetap dikembalikan walau
+        penulisan file gagal atau penyimpanan lokal dimatikan (--no-notgood-snapshot).
+        """
         src = frame if frame is not None else base.get("frame")
         if src is None:
-            return None
+            return None, None
         ev = base["ev"]
         img = src.copy()
         H, W = img.shape[:2]
@@ -1225,6 +1255,9 @@ def main():
                     (255, 255, 255), 2, cv2.LINE_AA)
         cv2.putText(img, f"NOTGOOD  ID {ev['tid']}  {base['wall']}", (10, 26),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2, cv2.LINE_AA)
+        b64 = encode_thumb_b64(img) if want_b64 else None
+        if not save_ng:   # foto lokal dimatikan, tapi payload MQTT tetap boleh membawa b64
+            return None, b64
         st["ng_snaps"] += 1
         folder = session / "notgood_snapshots"
         folder.mkdir(parents=True, exist_ok=True)
@@ -1233,10 +1266,10 @@ def main():
         try:
             cv2.imwrite(str(p), img, [cv2.IMWRITE_JPEG_QUALITY, 92])
             print(f"[ng] snapshot: {p}")
-            return p
+            return p, b64
         except Exception as e:
             print(f"[warn] gagal simpan snapshot NOTGOOD: {e}")
-            return None
+            return None, b64
 
     def finalize(base, t, frame=None):
         """Tetapkan vonis, simpan bukti NG, catat events.csv, publikasikan MQTT."""
@@ -1248,12 +1281,17 @@ def main():
                          ev["direction"], base["total"], round(ev["cx"], 1), round(ev["cy"], 1),
                          round(ev["conf"], 3), round(base["fps"], 1), verdict or "-"])
         ev_file.flush()
-        if save_ng and verdict == "notgood":
-            save_notgood_snapshot(base, t, frame)
+        snap_b64 = snap_name = None
+        if verdict == "notgood" and (save_ng or not args.no_ng_payload):
+            snap_path, snap_b64 = save_notgood_snapshot(
+                base, t, frame, want_b64=not args.no_ng_payload)
+            if snap_path is not None:
+                snap_name = snap_path.name
         payload = mqtt_payload(
             args.device_id, base["total"], base["n_in"], base["n_out"],
             qc["good"], qc["notgood"], verdict, ev["tid"],
-            current_rate(), st["fps"], st["lat"], timestamp=base["wall"])
+            current_rate(), st["fps"], st["lat"], timestamp=base["wall"],
+            snapshot_b64=snap_b64, snapshot_name=snap_name)
         mqtt.publish(payload)
 
     def flush_pending():
@@ -1281,7 +1319,8 @@ def main():
             t_ev = active[ev["tid"]]
             if quality_on and args.verdict_delay > 0:
                 # simpan frame saat melintas sebagai cadangan bila sesi berakhir sebelum vonis jatuh tempo
-                base["frame"] = frame.copy() if save_ng else None
+                base["frame"] = (frame.copy()
+                                 if (save_ng or not args.no_ng_payload) else None)
                 held.append(dict(due=fno + args.verdict_delay, base=base, t=t_ev))
             else:
                 finalize(base, t_ev, frame)

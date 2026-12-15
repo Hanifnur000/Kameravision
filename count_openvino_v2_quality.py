@@ -1262,9 +1262,10 @@ def main():
         if fallback:
             label += " (kotak vonis)"
         (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.6, 2)
-        ty = max(th + 8, y1 - 8)
-        cv2.rectangle(img, (x1, ty - th - 6), (x1 + tw + 8, ty + 4), (0, 0, 255), -1)
-        cv2.putText(img, label, (x1 + 4, ty), cv2.FONT_HERSHEY_SIMPLEX, 0.6,
+        lx = max(0, min(x1, W - tw - 12))          # seluruh kotak teks masuk frame
+        ty = max(th + 8, min(y1 - 8, H - 6))       # jangan keluar frame atas/bawah
+        cv2.rectangle(img, (lx, ty - th - 6), (lx + tw + 8, ty + 4), (0, 0, 255), -1)
+        cv2.putText(img, label, (lx + 4, ty), cv2.FONT_HERSHEY_SIMPLEX, 0.6,
                     (255, 255, 255), 2, cv2.LINE_AA)
         cv2.putText(img, f"NOTGOOD  ID {ev['tid']}  {base['wall']}", (10, 26),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2, cv2.LINE_AA)

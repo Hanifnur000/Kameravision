@@ -1234,20 +1234,33 @@ def main():
     def save_notgood_snapshot(base, t, frame, want_b64=True):
         """Simpan frame + bounding box + ID botol ke <sesi>/notgood_snapshots/.
 
+        Kotak yang digambar adalah kotak saat crossing pada frame crossing yang sama
+        (base['det_box'] + base['frame']). Bila frame crossing tidak tersedia, kembali ke
+        perilaku lama (kotak track saat vonis) dan label diberi tanda.
+
         Kembalikan (path_atau_None, b64_atau_None). Base64 tetap dikembalikan walau
         penulisan file gagal atau penyimpanan lokal dimatikan (--no-notgood-snapshot).
         """
-        src = frame if frame is not None else base.get("frame")
+        stored_frame = base.get("frame")
+        box = base.get("det_box")
+        if box is not None and stored_frame is not None:
+            src, det, fallback = stored_frame, box, False
+        else:
+            src = frame if frame is not None else stored_frame
+            det = t["det"][:4]
+            fallback = box is not None and stored_frame is None
         if src is None:
             return None, None
         ev = base["ev"]
         img = src.copy()
         H, W = img.shape[:2]
-        x1, y1, x2, y2 = [int(round(v)) for v in t["det"][:4]]
+        x1, y1, x2, y2 = [int(round(v)) for v in det]
         x1, x2 = max(0, min(x1, W - 1)), max(0, min(x2, W - 1))
         y1, y2 = max(0, min(y1, H - 1)), max(0, min(y2, H - 1))
         cv2.rectangle(img, (x1, y1), (x2, y2), (0, 0, 255), 3)
         label = f"#{ev['tid']} NOTGOOD conf={ev['conf']:.2f}"
+        if fallback:
+            label += " (kotak vonis)"
         (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.6, 2)
         ty = max(th + 8, y1 - 8)
         cv2.rectangle(img, (x1, ty - th - 6), (x1 + tw + 8, ty + 4), (0, 0, 255), -1)
@@ -1318,7 +1331,9 @@ def main():
                         n_out=counter.n_out, fps=st["fps"])
             t_ev = active[ev["tid"]]
             if quality_on and args.verdict_delay > 0:
-                # simpan frame saat melintas sebagai cadangan bila sesi berakhir sebelum vonis jatuh tempo
+                # simpan frame + kotak saat melintas sebagai cadangan bila sesi berakhir
+                # sebelum vonis jatuh tempo; keduanya harus dari momen yang sama
+                base["det_box"] = t_ev["det"][:4]
                 base["frame"] = (frame.copy()
                                  if (save_ng or not args.no_ng_payload) else None)
                 held.append(dict(due=fno + args.verdict_delay, base=base, t=t_ev))

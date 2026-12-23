@@ -42,6 +42,7 @@ MODE KUALITAS (opsional) - hasil: hitungan GOOD dan NOTGOOD terpisah
   Tanpa opsi di atas perilaku sama seperti biasa. Hasil: kolom 'kelas' di events.csv, kotak merah
   untuk NOTGOOD, GOOD/NOTGOOD di HUD, state.json, ringkasan, dan MQTT.
 """
+
 import argparse
 import base64
 import csv
@@ -59,9 +60,55 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
+if sys.platform.startswith("win"):
+    # MSMF + hardware transforms di Windows sering lambat/hang saat membuka webcam.
+    os.environ.setdefault("OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS", "0")
+
 import cv2
 import numpy as np
 import openvino as ov
+
+if os.getenv("KV_PROFILE") == "1":
+    _profile = {
+        "wait_detector": [],
+        "tracker_update": [],
+        "assign_labels": [],
+        "linecounter_update": [],
+        "verdict_ops": [],
+        "render": [],
+        "imencode": [],
+        "video_writer": [],
+        "frame_total": [],
+    }
+
+    def _profile_report():
+        print("\n=== PROFILING (KV_PROFILE=1) ===")
+        rows = []
+        for k in (
+            "wait_detector",
+            "tracker_update",
+            "assign_labels",
+            "linecounter_update",
+            "verdict_ops",
+            "render",
+            "imencode",
+            "video_writer",
+            "frame_total",
+        ):
+            v = _profile[k]
+            if not v:
+                continue
+            a = np.array(v)
+            rows.append((k, float(a.mean()), float(np.percentile(a, 95))))
+        if not rows:
+            print("(no samples)")
+            return
+        total = sum(r[1] for r in rows)
+        print(f"{'Stage':<18}{'Mean(ms)':>12}{'P95(ms)':>12}{'%Total':>10}")
+        for k, mean, p95 in rows:
+            print(f"{k:<18}{mean:>12.3f}{p95:>12.3f}{mean / total * 100:>10.2f}")
+else:
+    _profile = None
 
 try:  # opsional; tanpa scipy dipakai asosiasi greedy
     from scipy.optimize import linear_sum_assignment
@@ -70,7 +117,7 @@ except Exception:  # pragma: no cover
 
 
 # ============================================================ konfigurasi
-WIB = timezone(timedelta(hours=7))   # zona waktu lokal lini produksi (UTC+7)
+WIB = timezone(timedelta(hours=7))  # zona waktu lokal lini produksi (UTC+7)
 CONFIG_NAME = "vision_config.json"
 DEFAULT_CONFIG = {
     "mqtt_broker": "192.168.232.196",
@@ -80,6 +127,12 @@ DEFAULT_CONFIG = {
     "direction": "out",
     "verdict_delay": 3,
     "stream_port": 8081,
+    # opsional (kompatibel dengan config lama yang tidak memuat key ini)
+    "one_way": False,
+    "gate_growth": 0.5,
+    "gate_max_factor": 2.0,
+    "diag": False,
+    "cam_backend": "auto",
 }
 
 
@@ -110,7 +163,9 @@ def letterbox(img, new_hw, color=(114, 114, 114)):
     dw, dh = (nw - rw) / 2, (nh - rh) / 2
     top, bottom = int(round(dh - 0.1)), int(round(dh + 0.1))
     left, right = int(round(dw - 0.1)), int(round(dw + 0.1))
-    img = cv2.copyMakeBorder(img, top, bottom, left, right, cv2.BORDER_CONSTANT, value=color)
+    img = cv2.copyMakeBorder(
+        img, top, bottom, left, right, cv2.BORDER_CONSTANT, value=color
+    )
     if img.shape[:2] != (nh, nw):
         img = cv2.resize(img, (nw, nh))
     return img, r, left, top
@@ -157,7 +212,11 @@ def merge_x_overlap(dets, min_overlap=0.4, max_w_ratio=1.4, max_gap=0.0):
                 gap = max(m[1], d[1]) - min(m[3], d[3])
                 max_h = max(m[3] - m[1], d[3] - d[1])
                 ok_gap = max_gap <= 0 or gap <= max_gap * max_h
-                if inter / min_w >= min_overlap and new_w <= max_w_ratio * max_w and ok_gap:
+                if (
+                    inter / min_w >= min_overlap
+                    and new_w <= max_w_ratio * max_w
+                    and ok_gap
+                ):
                     if d[4] > m[4]:
                         m[4], m[5] = d[4], d[5]
                     m[0], m[1] = min(m[0], d[0]), min(m[1], d[1])
@@ -172,8 +231,18 @@ def merge_x_overlap(dets, min_overlap=0.4, max_w_ratio=1.4, max_gap=0.0):
 
 # ============================================================ detektor async
 class AsyncDetector:
-    def __init__(self, model_path, device="AUTO", conf_min=0.15, iou=0.5, classes=None,
-                 imgsz=None, num_requests=2, perf_hint="LATENCY", cache_dir=None):
+    def __init__(
+        self,
+        model_path,
+        device="AUTO",
+        conf_min=0.15,
+        iou=0.5,
+        classes=None,
+        imgsz=None,
+        num_requests=2,
+        perf_hint="LATENCY",
+        cache_dir=None,
+    ):
         p = Path(model_path)
         xml = next(p.glob("*.xml")) if p.is_dir() else p
         self.core = ov.Core()
@@ -189,11 +258,15 @@ class AsyncDetector:
         def load():
             m = self.core.read_model(str(xml))
             self.n_out = len(m.outputs)
-            if len(m.outputs) > 1:   # model segmentasi: mask tidak dipakai -> pangkas cabangnya
+            if (
+                len(m.outputs) > 1
+            ):  # model segmentasi: mask tidak dipakai -> pangkas cabangnya
                 try:
                     m = ov.Model([m.output(0)], m.get_parameters(), "det_only")
                 except Exception as e:
-                    print(f"[warn] gagal memangkas output mask ({e}); pakai model penuh")
+                    print(
+                        f"[warn] gagal memangkas output mask ({e}); pakai model penuh"
+                    )
             if imgsz:
                 try:
                     shp = m.input(0).shape
@@ -215,11 +288,15 @@ class AsyncDetector:
         self.ov_preproc = False
         try:
             from openvino.preprocess import PrePostProcessor
+
             ppp = PrePostProcessor(model)
-            ppp.input().tensor().set_element_type(ov.Type.u8).set_layout(ov.Layout("NHWC"))
+            ppp.input().tensor().set_element_type(ov.Type.u8).set_layout(
+                ov.Layout("NHWC")
+            )
             ppp.input().model().set_layout(ov.Layout("NCHW"))
             ppp.input().preprocess().reverse_channels().convert_element_type(
-                ov.Type.f32).scale(255.0)
+                ov.Type.f32
+            ).scale(255.0)
             model = ppp.build()
             self.ov_preproc = True
         except Exception as e:
@@ -254,8 +331,10 @@ class AsyncDetector:
                 self.compiled(dummy)
             except Exception:
                 break
-        print(f"[info] device={self.exec_device} | input {self.w}x{self.h} | "
-              f"jobs={num_requests} | hint={perf_hint} | preproc-in-model={self.ov_preproc}")
+        print(
+            f"[info] device={self.exec_device} | input {self.w}x{self.h} | "
+            f"jobs={num_requests} | hint={perf_hint} | preproc-in-model={self.ov_preproc}"
+        )
 
     @staticmethod
     def _load_names(folder):
@@ -263,7 +342,10 @@ class AsyncDetector:
         if meta.exists():
             try:
                 import yaml
-                names = yaml.safe_load(meta.read_text(encoding="utf-8")).get("names", {})
+
+                names = yaml.safe_load(meta.read_text(encoding="utf-8")).get(
+                    "names", {}
+                )
                 return {int(k): str(v) for k, v in names.items()}
             except Exception:
                 pass
@@ -271,13 +353,14 @@ class AsyncDetector:
 
     def _blob(self, img):
         if self.ov_preproc:
-            return np.ascontiguousarray(img)[None]                 # (1,H,W,3) uint8
+            return np.ascontiguousarray(img)[None]  # (1,H,W,3) uint8
         return cv2.dnn.blobFromImage(img, 1 / 255.0, swapRB=True)  # (1,3,H,W) float32
 
     def submit(self, frame_id, frame):
         img, r, px, py = letterbox(frame, (self.h, self.w))
-        self.queue.start_async({0: self._blob(img)},
-                               userdata=(frame_id, r, px, py, frame.shape[:2]))
+        self.queue.start_async(
+            {0: self._blob(img)}, userdata=(frame_id, r, px, py, frame.shape[:2])
+        )
 
     def try_get(self, frame_id):
         return self._results.pop(frame_id, None)
@@ -305,8 +388,12 @@ class AsyncDetector:
         else:
             if out.shape[0] < out.shape[1]:
                 out = out.T
-            nc = len(self.names) if self.names else out.shape[1] - 4 - (32 if self.n_out >= 2 else 0)
-            scores = out[:, 4:4 + nc]
+            nc = (
+                len(self.names)
+                if self.names
+                else out.shape[1] - 4 - (32 if self.n_out >= 2 else 0)
+            )
+            scores = out[:, 4 : 4 + nc]
             cls = scores.argmax(1)
             conf = scores[np.arange(len(scores)), cls]
             keep = conf >= self.conf_min
@@ -327,9 +414,18 @@ class AsyncDetector:
             idx = range(len(conf))
         else:
             # NMS PER KELAS: kotak kelas berbeda (mis. botol vs label) tidak saling menekan
-            tl = [[float(b[0]) + 10000.0 * int(c), float(b[1]), float(b[2] - b[0]), float(b[3] - b[1])]
-                  for b, c in zip(xyxy, cls)]
-            idx = cv2.dnn.NMSBoxes(tl, conf.astype(float).tolist(), self.conf_min, self.iou)
+            tl = [
+                [
+                    float(b[0]) + 10000.0 * int(c),
+                    float(b[1]),
+                    float(b[2] - b[0]),
+                    float(b[3] - b[1]),
+                ]
+                for b, c in zip(xyxy, cls)
+            ]
+            idx = cv2.dnn.NMSBoxes(
+                tl, conf.astype(float).tolist(), self.conf_min, self.iou
+            )
             idx = np.array(idx).flatten().astype(int) if len(idx) else []
         return [(*xyxy[i].tolist(), float(conf[i]), int(cls[i])) for i in idx]
 
@@ -339,11 +435,36 @@ class Tracker:
     """Pelacak ala ByteTrack yang ringan.
     Tahap 1: track <-> deteksi confidence tinggi. Tahap 2: track yang tersisa <-> deteksi
     confidence rendah (botol terhalang/terpotong). Track baru hanya lahir dari conf tinggi.
-    Asosiasi Hungarian bila scipy ada, kalau tidak greedy."""
-    def __init__(self, max_dist=80.0, max_age=15, point="center", conf_high=0.35):
+    Asosiasi Hungarian bila scipy ada, kalau tidak greedy.
+
+    Gate asosiasi melebar saat track miss (agar objek cepat tidak mudah putus), tetapi
+    DIBATASI oleh gate_max_factor (default 2x max_dist). Tanpa batas ini, track lama di
+    tepi kanan yang sudah dihitung dapat "mencuri" botol baru di tepi kiri setelah cukup
+    banyak miss (gate = max_dist * (1 + 0.5 * miss) bisa mencapai seluruh lebar frame),
+    sehingga status counted/verdict ikut terbawa ke botol baru."""
+
+    def __init__(
+        self,
+        max_dist=80.0,
+        max_age=15,
+        point="center",
+        conf_high=0.35,
+        gate_growth=0.5,
+        gate_max_factor=2.0,
+        debug=False,
+    ):
         self.max_dist, self.max_age, self.point = max_dist, max_age, point
         self.conf_high = conf_high
+        self.gate_growth = max(0.0, float(gate_growth))
+        self.gate_max_factor = float(gate_max_factor)
+        self.debug = debug
         self.tracks, self.next_id = {}, 1
+        self.frame_count = 0
+        self.n_born = self.n_stale = 0
+
+    def _log(self, msg):
+        if self.debug:
+            print(f"[track] f={self.frame_count} {msg}")
 
     def _pt(self, d):
         cy = {"center": (d[1] + d[3]) / 2, "bottom": d[3], "top": d[1]}[self.point]
@@ -353,7 +474,10 @@ class Tracker:
         k = t["miss"] + 1
         px, py = t["pos"][0] + t["vel"][0] * k, t["pos"][1] + t["vel"][1] * k
         dist = math.hypot(px - c[0], py - c[1])
-        limit = self.max_dist * (1 + 0.5 * t["miss"]) * gate
+        grow = 1.0 + self.gate_growth * t["miss"]
+        if self.gate_max_factor > 0:
+            grow = min(grow, self.gate_max_factor)
+        limit = self.max_dist * grow * gate
         if dist > limit:
             return None
         h1, h2 = max(t["det"][3] - t["det"][1], 1.0), max(d[3] - d[1], 1.0)
@@ -375,8 +499,12 @@ class Tracker:
             ri, ci = linear_sum_assignment(cost)
             pairs = [(i, j) for i, j in zip(ri, ci) if cost[i, j] < INF]
         else:
-            flat = sorted((cost[i, j], i, j) for i in range(len(tids))
-                          for j in range(len(det_idx)) if cost[i, j] < INF)
+            flat = sorted(
+                (cost[i, j], i, j)
+                for i in range(len(tids))
+                for j in range(len(det_idx))
+                if cost[i, j] < INF
+            )
             ui, uj, pairs = set(), set(), []
             for _, i, j in flat:
                 if i in ui or j in uj:
@@ -386,22 +514,25 @@ class Tracker:
                 pairs.append((i, j))
         mt = {tids[i] for i, _ in pairs}
         md = {det_idx[j] for _, j in pairs}
-        return ([(tids[i], det_idx[j]) for i, j in pairs],
-                [t for t in tids if t not in mt],
-                [d for d in det_idx if d not in md])
+        return (
+            [(tids[i], det_idx[j]) for i, j in pairs],
+            [t for t in tids if t not in mt],
+            [d for d in det_idx if d not in md],
+        )
 
     def _apply(self, tid, d, c):
         t = self.tracks[tid]
         frames = t["miss"] + 1
         t["prev"], t["pos"] = t["pos"], c
         nv = ((c[0] - t["prev"][0]) / frames, (c[1] - t["prev"][1]) / frames)
-        if t["hits"] > 1:   # haluskan agar tidak berisik
+        if t["hits"] > 1:  # haluskan agar tidak berisik
             nv = (0.5 * t["vel"][0] + 0.5 * nv[0], 0.5 * t["vel"][1] + 0.5 * nv[1])
         t["vel"] = nv
         t["miss"], t["hits"], t["det"] = 0, t["hits"] + 1, d
-        t["votes"][d[5]] = t["votes"].get(d[5], 0.0) + d[4]   # suara kelas (conf)
+        t["votes"][d[5]] = t["votes"].get(d[5], 0.0) + d[4]  # suara kelas (conf)
 
     def update(self, dets):
+        self.frame_count += 1
         cents = [self._pt(d) for d in dets]
         high = [i for i, d in enumerate(dets) if d[4] >= self.conf_high]
         low = [i for i, d in enumerate(dets) if d[4] < self.conf_high]
@@ -409,16 +540,45 @@ class Tracker:
         m2, ut2, _ = self._match(ut, low, dets, cents, 0.7)
         active = set()
         for tid, di in m1 + m2:
+            t = self.tracks[tid]
+            prev_miss = t["miss"]
             self._apply(tid, dets[di], cents[di])
+            if prev_miss >= 2:
+                self._log(
+                    f"reacquire id={tid} after_miss={prev_miss} pos=({cents[di][0]:.1f},{cents[di][1]:.1f})"
+                )
             active.add(tid)
         for tid in ut2:
-            self.tracks[tid]["miss"] += 1
-            if self.tracks[tid]["miss"] > self.max_age:
+            t = self.tracks[tid]
+            t["miss"] += 1
+            if t["miss"] > self.max_age:
+                self.n_stale += 1
+                self._log(
+                    f"stale-drop id={tid} hits={t['hits']} counted={t['counted']} "
+                    f"ref={t.get('ref')} last=({t['pos'][0]:.1f},{t['pos'][1]:.1f})"
+                )
                 del self.tracks[tid]
-        for di in ud:   # track baru hanya dari deteksi conf tinggi
-            self.tracks[self.next_id] = dict(pos=cents[di], prev=cents[di], vel=(0.0, 0.0),
-                                             miss=0, hits=1, counted=False, det=dets[di],
-                                             votes={dets[di][5]: dets[di][4]})
+        for di in ud:  # track baru hanya dari deteksi conf tinggi
+            # Track baru selalu mulai netral: belum dihitung, ref garis belum ditentukan,
+            # verdict belum final (status/warna tidak diwarisi dari track lain).
+            self.tracks[self.next_id] = dict(
+                pos=cents[di],
+                prev=cents[di],
+                vel=(0.0, 0.0),
+                miss=0,
+                hits=1,
+                counted=False,
+                state="tracking",
+                ref=None,
+                det=dets[di],
+                votes={dets[di][5]: dets[di][4]},
+                born_f=self.frame_count,
+            )
+            self.n_born += 1
+            self._log(
+                f"born id={self.next_id} pos=({cents[di][0]:.1f},{cents[di][1]:.1f}) "
+                f"conf={dets[di][4]:.2f}"
+            )
             active.add(self.next_id)
             self.next_id += 1
         return {tid: self.tracks[tid] for tid in active}
@@ -457,40 +617,87 @@ class LineCounter:
     - Track yang lahir di seberang garis tidak pernah dihitung (ID baru setelah garis aman).
     - one_way: track yang sudah dihitung lalu kembali ke sisi awal (mis. ID-nya "dicuri"
       botol baru di belakang) dilepas, sehingga botol baru itu bisa dihitung."""
-    def __init__(self, a, b, hyst=10.0, direction="any", min_hits=3, one_way=False):
+
+    def __init__(
+        self, a, b, hyst=10.0, direction="any", min_hits=3, one_way=False, debug=False
+    ):
         self.a, self.b, self.hyst = a, b, hyst
         self.direction, self.min_hits, self.one_way = direction, min_hits, one_way
+        self.debug = debug
         self.len = max(math.hypot(b[0] - a[0], b[1] - a[1]), 1e-6)
-        self.n_in = self.n_out = self.releases = 0
+        self.n_in = self.n_out = self.releases = self.rejected = 0
+        self.frame_count = 0
 
     @property
     def total(self):
         return self.n_in + self.n_out
 
+    def _log(self, msg):
+        if self.debug:
+            print(f"[line] f={self.frame_count} {msg}")
+
     def update(self, active):
+        self.frame_count += 1
         events = []
         for tid, t in active.items():
-            d = side(t["pos"], self.a, self.b) / self.len   # jarak bertanda (piksel)
-            if "ref" not in t:
+            d = side(t["pos"], self.a, self.b) / self.len  # jarak bertanda (piksel)
+            # Tentukan sisi referensi hanya saat track benar-benar di luar zona mati.
+            # Track yang lahir di dekat garis tidak langsung diberi ref dari posisi noise.
+            if t.get("ref") is None:
+                if abs(d) < self.hyst:
+                    if not t.get("_ref_wait"):
+                        t["_ref_wait"] = True
+                        self._log(f"wait-ref id={tid} d={d:.1f} (di dalam hysteresis)")
+                    continue
                 t["ref"] = -1 if d < 0 else 1
+                self._log(
+                    f"ref id={tid} side={'kanan' if t['ref'] < 0 else 'kiri'} d={d:.1f}"
+                )
             on_ref_side = (d < 0) == (t["ref"] < 0)
             if t["counted"]:
                 if self.one_way and abs(d) >= self.hyst and on_ref_side:
                     t["counted"] = False
+                    t["state"] = "tracking"
+                    t["_dir_rejected"] = None
                     self.releases += 1
+                    self._log(
+                        f"release id={tid} kembali ke sisi awal d={d:.1f} "
+                        f"pos=({t['pos'][0]:.1f},{t['pos'][1]:.1f})"
+                    )
                 continue
             if t["hits"] < self.min_hits:
                 continue
             if abs(d) >= self.hyst and not on_ref_side:
                 going_in = t["ref"] < 0
                 direction = "in" if going_in else "out"
+                if self.direction not in ("any", direction):
+                    # Jangan menandai counted (hijau) bila arah tidak diminta.
+                    if t.get("_dir_rejected") != direction:
+                        t["_dir_rejected"] = direction
+                        self.rejected += 1
+                        self._log(
+                            f"reject id={tid} arah={direction} diminta={self.direction} "
+                            f"d={d:.1f} pos=({t['pos'][0]:.1f},{t['pos'][1]:.1f})"
+                        )
+                    continue
                 t["counted"] = True
-                if self.direction in ("any", direction):
-                    self.n_in += int(going_in)
-                    self.n_out += int(not going_in)
-                    events.append(dict(tid=tid, direction=direction, cx=t["pos"][0],
-                                       cy=t["pos"][1], conf=t["det"][4],
-                                       votes=dict(t["votes"])))
+                t["state"] = "counted"
+                self.n_in += int(going_in)
+                self.n_out += int(not going_in)
+                self._log(
+                    f"count id={tid} arah={direction} d={d:.1f} "
+                    f"pos=({t['pos'][0]:.1f},{t['pos'][1]:.1f})"
+                )
+                events.append(
+                    dict(
+                        tid=tid,
+                        direction=direction,
+                        cx=t["pos"][0],
+                        cy=t["pos"][1],
+                        conf=t["det"][4],
+                        votes=dict(t["votes"]),
+                    )
+                )
         return events
 
 
@@ -546,10 +753,10 @@ def assign_labels(active, label_dets, window, margin=0.0):
         t.setdefault("lblh", deque(maxlen=window)).append(tid in owner)
 
 
-
 # ============================================================ sumber video
 class LiveReader:
     """Baca kamera/stream di thread terpisah; selalu simpan frame TERBARU (anti-lag)."""
+
     def __init__(self, cap):
         self.cap = cap
         self.lock = threading.Lock()
@@ -590,7 +797,11 @@ def pick_line(frame):
     """Klik 2 titik pada frame untuk menentukan garis. Mengembalikan 'x1,y1,x2,y2' (0-1)."""
     h, w = frame.shape[:2]
     scale = min(1.0, 1000.0 / w)
-    disp = cv2.resize(frame, (int(w * scale), int(h * scale))) if scale < 1 else frame.copy()
+    disp = (
+        cv2.resize(frame, (int(w * scale), int(h * scale)))
+        if scale < 1
+        else frame.copy()
+    )
     pts = []
 
     def on_mouse(ev, x, y, *_):
@@ -665,12 +876,17 @@ class PreviewStream:
             return False
         server.daemon_threads = True
         self._server = server
-        self._thread = threading.Thread(target=server.serve_forever,
-                                        kwargs={"poll_interval": 0.2},
-                                        name="preview-http", daemon=True)
+        self._thread = threading.Thread(
+            target=server.serve_forever,
+            kwargs={"poll_interval": 0.2},
+            name="preview-http",
+            daemon=True,
+        )
         self._thread.start()
-        print(f"[preview] MJPEG aktif: http://0.0.0.0:{self.port}/video_feed "
-              f"(client {self._clients})")
+        print(
+            f"[preview] MJPEG aktif: http://0.0.0.0:{self.port}/video_feed "
+            f"(client {self._clients})"
+        )
         return True
 
     def close(self):
@@ -723,8 +939,11 @@ class PreviewStream:
         h, w = frame.shape[:2]
         if w > self.max_width:
             scale = self.max_width / float(w)
-            frame = cv2.resize(frame, (self.max_width, max(1, int(round(h * scale)))),
-                               interpolation=cv2.INTER_AREA)
+            frame = cv2.resize(
+                frame,
+                (self.max_width, max(1, int(round(h * scale)))),
+                interpolation=cv2.INTER_AREA,
+            )
         ok, jpg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, self.quality])
         return jpg.tobytes() if ok else None
 
@@ -757,7 +976,9 @@ class PreviewStream:
                 last_ts = time.time()
 
                 handler.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\n")
-                handler.wfile.write(f"Content-Length: {len(data)}\r\n\r\n".encode("ascii"))
+                handler.wfile.write(
+                    f"Content-Length: {len(data)}\r\n\r\n".encode("ascii")
+                )
                 handler.wfile.write(data)
                 handler.wfile.write(b"\r\n")
                 handler.wfile.flush()
@@ -776,7 +997,7 @@ class PreviewStream:
         class Handler(BaseHTTPRequestHandler):
             server_version = "VisionPreview/1.0"
 
-            def log_message(self, fmt, *args):   # jangan banjiri konsol pipeline
+            def log_message(self, fmt, *args):  # jangan banjiri konsol pipeline
                 return
 
             def do_GET(self):
@@ -785,11 +1006,13 @@ class PreviewStream:
                     owner._serve_client(self)
                     return
                 if path in ("/", "/health"):
-                    body = json.dumps({
-                        "ok": True,
-                        "endpoint": "/video_feed",
-                        "clients": owner._clients,
-                    }).encode("utf-8")
+                    body = json.dumps(
+                        {
+                            "ok": True,
+                            "endpoint": "/video_feed",
+                            "clients": owner._clients,
+                        }
+                    ).encode("utf-8")
                     self.send_response(200)
                     self.send_header("Content-Type", "application/json; charset=utf-8")
                     self.send_header("Content-Length", str(len(body)))
@@ -805,15 +1028,30 @@ def encode_thumb_b64(img, max_w=480, quality=70):
     """Perkecil gambar lalu encode JPEG base64 (untuk payload MQTT foto NOTGOOD)."""
     h, w = img.shape[:2]
     if w > max_w:
-        img = cv2.resize(img, (max_w, int(round(h * max_w / w))), interpolation=cv2.INTER_AREA)
+        img = cv2.resize(
+            img, (max_w, int(round(h * max_w / w))), interpolation=cv2.INTER_AREA
+        )
     ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, quality])
     return base64.b64encode(buf.tobytes()).decode("ascii") if ok else None
 
 
 # ============================================================ MQTT (opsional)
-def mqtt_payload(device_id, total, n_in, n_out, good, notgood, verdict, bottle_id,
-                 rate_per_min, fps, latency_ms, timestamp=None,
-                 snapshot_b64=None, snapshot_name=None):
+def mqtt_payload(
+    device_id,
+    total,
+    n_in,
+    n_out,
+    good,
+    notgood,
+    verdict,
+    bottle_id,
+    rate_per_min,
+    fps,
+    latency_ms,
+    timestamp=None,
+    snapshot_b64=None,
+    snapshot_name=None,
+):
     """Payload standar untuk dashboard: satu event = satu botol yang sudah divonis.
 
     snapshot_b64 hanya ada untuk vonis NOTGOOD (Edge -> bridge; bridge menyimpan file
@@ -847,6 +1085,7 @@ class Mqtt:
     paho, jadi loop kamera tidak pernah menunggu broker. Payload masuk antrean kecil; saat
     koneksi pulih antrean dikirim ulang tanpa menghentikan pipeline.
     """
+
     def __init__(self, broker, port, topic, device_id, print_payload=False):
         self.client, self.topic, self.device_id = None, topic, device_id
         self.print_payload = print_payload
@@ -858,9 +1097,10 @@ class Mqtt:
             return
         try:
             import paho.mqtt.client as mqtt
+
             try:
                 c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
-            except AttributeError:   # paho 1.x
+            except AttributeError:  # paho 1.x
                 c = mqtt.Client()
             c.on_connect = self._on_connect
             c.on_disconnect = self._on_disconnect
@@ -871,7 +1111,9 @@ class Mqtt:
             c.connect_async(broker, port, keepalive=60)
             c.loop_start()
             self.client = c
-            threading.Thread(target=self._worker, name="mqtt-publisher", daemon=True).start()
+            threading.Thread(
+                target=self._worker, name="mqtt-publisher", daemon=True
+            ).start()
             print(f"[mqtt] auto-connect {broker}:{port} topik '{topic}' (non-blocking)")
         except Exception as e:
             print(f"[warn] MQTT nonaktif: {e}")
@@ -910,7 +1152,9 @@ class Mqtt:
             if self._closed:
                 break
             try:
-                self.client.publish(self.topic, json.dumps(payload, ensure_ascii=False), qos=1)
+                self.client.publish(
+                    self.topic, json.dumps(payload, ensure_ascii=False), qos=1
+                )
             except Exception as e:
                 print(f"[warn] publish MQTT gagal: {e}")
 
@@ -925,7 +1169,9 @@ class Mqtt:
             return
         try:
             self._queue.put_nowait(payload)
-        except queue.Full:   # broker lama mati: buang payload tertua, jaga memori tetap kecil
+        except (
+            queue.Full
+        ):  # broker lama mati: buang payload tertua, jaga memori tetap kecil
             try:
                 self._queue.get_nowait()
                 self._queue.put_nowait(payload)
@@ -949,95 +1195,233 @@ class Mqtt:
 # ============================================================ CLI
 def parse_args(argv=None):
     # Baca --config lebih dulu agar nilai file menjadi default argumen lain.
-    pre = argparse.ArgumentParser(add_help=False)
+    pre = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     pre.add_argument("--config", default=str(Path(__file__).with_name(CONFIG_NAME)))
     known, _ = pre.parse_known_args(argv)
     cfg = load_config(known.config)
 
-    ap = argparse.ArgumentParser(description="Penghitung objek melewati garis (OpenVINO)")
-    ap.add_argument("--config", default=known.config,
-                    help=f"file konfigurasi default (bawaan: {CONFIG_NAME})")
-    ap.add_argument("--model", required=True, help="folder *_openvino_model atau file .xml")
-    ap.add_argument("--source", required=True, help="path video | 0 (webcam) | URL stream")
+    ap = argparse.ArgumentParser(
+        description="Penghitung objek melewati garis (OpenVINO)", allow_abbrev=False
+    )
+    ap.add_argument(
+        "--config",
+        default=known.config,
+        help=f"file konfigurasi default (bawaan: {CONFIG_NAME})",
+    )
+    ap.add_argument(
+        "--model", required=True, help="folder *_openvino_model atau file .xml"
+    )
+    ap.add_argument(
+        "--source", required=True, help="path video | 0 (webcam) | URL stream"
+    )
     ap.add_argument("--device", default="AUTO", help="AUTO / GPU / CPU / NPU")
     ap.add_argument("--conf", type=float, default=0.35, help="conf deteksi 'tinggi'")
-    ap.add_argument("--conf-low", type=float, default=0.15,
-                    help="conf deteksi 'rendah' untuk tahap-2 tracker (0 = nonaktif)")
+    ap.add_argument(
+        "--conf-low",
+        type=float,
+        default=0.15,
+        help="conf deteksi 'rendah' untuk tahap-2 tracker (0 = nonaktif)",
+    )
     ap.add_argument("--iou", type=float, default=0.5)
     ap.add_argument("--classes", type=int, nargs="*")
-    ap.add_argument("--line", default=cfg["line"],
-                    help="x1,y1,x2,y2 (0-1 atau piksel); default dari vision_config.json")
-    ap.add_argument("--pick-line", action="store_true", help="pilih garis dengan klik mouse")
-    ap.add_argument("--direction", choices=["any", "in", "out"], default=cfg["direction"],
-                    help="arah hitung; default dari vision_config.json")
-    ap.add_argument("--one-way", action="store_true",
-                    help="konveyor satu arah: lepas ID yang kembali ke sisi awal setelah dihitung")
-    ap.add_argument("--hyst", type=float, default=10.0, help="zona mati di sekitar garis (px)")
-    ap.add_argument("--roi", help="x1,y1,x2,y2; hanya deteksi dengan pusat di dalam ROI")
-    ap.add_argument("--min-box-h", type=float, default=0, help="abaikan box lebih pendek (px)")
-    ap.add_argument("--max-box-w", type=float, default=0, help="abaikan box lebih lebar (px)")
-    ap.add_argument("--max-box-h", type=float, default=0, help="abaikan box lebih tinggi (px)")
+    ap.add_argument(
+        "--line",
+        default=cfg["line"],
+        help="x1,y1,x2,y2 (0-1 atau piksel); default dari vision_config.json",
+    )
+    ap.add_argument(
+        "--pick-line", action="store_true", help="pilih garis dengan klik mouse"
+    )
+    ap.add_argument(
+        "--direction",
+        choices=["any", "in", "out"],
+        default=cfg["direction"],
+        help="arah hitung; default dari vision_config.json",
+    )
+    ap.add_argument(
+        "--one-way",
+        action="store_true",
+        default=bool(cfg.get("one_way", False)),
+        help="konveyor satu arah: lepas ID yang kembali ke sisi awal setelah dihitung",
+    )
+    ap.add_argument(
+        "--hyst", type=float, default=10.0, help="zona mati di sekitar garis (px)"
+    )
+    ap.add_argument(
+        "--roi", help="x1,y1,x2,y2; hanya deteksi dengan pusat di dalam ROI"
+    )
+    ap.add_argument(
+        "--min-box-h", type=float, default=0, help="abaikan box lebih pendek (px)"
+    )
+    ap.add_argument(
+        "--max-box-w", type=float, default=0, help="abaikan box lebih lebar (px)"
+    )
+    ap.add_argument(
+        "--max-box-h", type=float, default=0, help="abaikan box lebih tinggi (px)"
+    )
     ap.add_argument("--max-dist", type=float, default=80.0)
     ap.add_argument("--max-age", type=int, default=15)
+    ap.add_argument(
+        "--gate-growth",
+        type=float,
+        default=float(cfg.get("gate_growth", 0.5)),
+        help="penambahan gate jarak per frame miss (fraksi max-dist; default 0.5)",
+    )
+    ap.add_argument(
+        "--gate-max-factor",
+        type=float,
+        default=float(cfg.get("gate_max_factor", 2.0)),
+        help="batas atas pelebaran gate saat miss (kelipatan max-dist; "
+        "default 2.0; 0 = tanpa batas/perilaku lama)",
+    )
+    ap.add_argument(
+        "--diag",
+        action="store_true",
+        default=bool(cfg.get("diag", False)),
+        help="cetak diagnostik track/line ke konsol (lahir, stale, ref, reject, release)",
+    )
     ap.add_argument("--min-hits", type=int, default=3)
-    ap.add_argument("--ref-point", choices=["center", "bottom", "top"], default="center")
-    ap.add_argument("--merge-x", type=float, default=0.4,
-                    help="gabung box overlap horizontal >= nilai ini (0 = nonaktif)")
+    ap.add_argument(
+        "--ref-point", choices=["center", "bottom", "top"], default="center"
+    )
+    ap.add_argument(
+        "--merge-x",
+        type=float,
+        default=0.4,
+        help="gabung box overlap horizontal >= nilai ini (0 = nonaktif)",
+    )
     ap.add_argument("--merge-ratio", type=float, default=1.4)
     ap.add_argument("--merge-gap", type=float, default=0.0)
-    ap.add_argument("--imgsz", type=int, help="reshape model ke NxN (model harus dinamis)")
+    ap.add_argument(
+        "--imgsz", type=int, help="reshape model ke NxN (model harus dinamis)"
+    )
     ap.add_argument("--num-requests", type=int, default=2)
     ap.add_argument("--perf-hint", choices=["LATENCY", "THROUGHPUT"], default="LATENCY")
-    ap.add_argument("--cache-dir", default="ov_cache", help="cache kompilasi (kosong = off)")
+    ap.add_argument(
+        "--cache-dir", default="ov_cache", help="cache kompilasi (kosong = off)"
+    )
     ap.add_argument("--cam-width", type=int, default=640)
     ap.add_argument("--cam-height", type=int, default=480)
     ap.add_argument("--cam-fps", type=int, default=30)
     ap.add_argument("--no-cam-tuning", action="store_true")
+    default_cam_backend = str(cfg.get("cam_backend", "auto")).strip().lower()
+    if default_cam_backend not in ("auto", "msmf", "dshow", "any"):
+        print(
+            f"[warn] cam_backend tidak dikenal di config: {default_cam_backend!r}; memakai 'auto'"
+        )
+        default_cam_backend = "auto"
+    ap.add_argument(
+        "--cam-backend",
+        choices=["auto", "msmf", "dshow", "any"],
+        default=default_cam_backend,
+        help="backend kamera USB (default: auto = MSMF->ANY->DSHOW di Windows, "
+        "ANY di non-Windows; default dari vision_config.json)",
+    )
     try:
         default_stream_port = int(cfg.get("stream_port", 8081))
     except (TypeError, ValueError):
         default_stream_port = 8081
-    ap.add_argument("--stream-port", type=int, default=default_stream_port,
-                    help="port HTTP MJPEG preview (0 = nonaktif); default dari vision_config.json")
+    ap.add_argument(
+        "--stream-port",
+        type=int,
+        default=default_stream_port,
+        help="port HTTP MJPEG preview (0 = nonaktif); default dari vision_config.json",
+    )
     ap.add_argument("--out-dir", default="outputs", help="folder induk sesi")
     ap.add_argument("--save", action="store_true", help="simpan video beranotasi")
-    ap.add_argument("--save-raw", action="store_true",
-                    help="simpan video frame asli (sebelum anotasi/HUD) ke <folder sesi>/raw.mp4")
+    ap.add_argument(
+        "--save-raw",
+        action="store_true",
+        help="simpan video frame asli (sebelum anotasi/HUD) ke <folder sesi>/raw.mp4",
+    )
     ap.add_argument("--show", action="store_true")
-    ap.add_argument("--max-frames", type=int, default=0,
-                    help="berhenti setelah N frame (0 = tanpa batas; berguna untuk uji singkat)")
-    ap.add_argument("--mqtt-broker", default=cfg["mqtt_broker"],
-                    help="broker MQTT (default dari vision_config.json; '' = nonaktif)")
+    ap.add_argument(
+        "--max-frames",
+        type=int,
+        default=0,
+        help="berhenti setelah N frame (0 = tanpa batas; berguna untuk uji singkat)",
+    )
+    ap.add_argument(
+        "--mqtt-broker",
+        default=cfg["mqtt_broker"],
+        help="broker MQTT (default dari vision_config.json; '' = nonaktif)",
+    )
     ap.add_argument("--mqtt-port", type=int, default=int(cfg["mqtt_port"]))
     ap.add_argument("--mqtt-topic", default=cfg["mqtt_topic"])
     ap.add_argument("--device-id", default="cam_01")
-    ap.add_argument("--mqtt-print-payload", action="store_true",
-                    help="cetak payload JSON ke konsol (untuk uji/audit tanpa broker)")
-    ap.add_argument("--no-notgood-snapshot", action="store_true",
-                    help="matikan penyimpanan foto otomatis botol NOTGOOD (default: aktif)")
-    ap.add_argument("--no-ng-payload", action="store_true",
-                    help="jangan kirim foto NOTGOOD lewat MQTT; foto lokal tetap disimpan")
+    ap.add_argument(
+        "--mqtt-print-payload",
+        action="store_true",
+        help="cetak payload JSON ke konsol (untuk uji/audit tanpa broker)",
+    )
+    ap.add_argument(
+        "--no-notgood-snapshot",
+        action="store_true",
+        help="matikan penyimpanan foto otomatis botol NOTGOOD (default: aktif)",
+    )
+    ap.add_argument(
+        "--no-ng-payload",
+        action="store_true",
+        help="jangan kirim foto NOTGOOD lewat MQTT; foto lokal tetap disimpan",
+    )
     ap.add_argument("--bottle-class", help="[mode label] kelas botol (nama/id)")
     ap.add_argument("--label-class", help="[mode label] kelas label (nama/id)")
-    ap.add_argument("--label-min-frames", type=int, default=2,
-                    help="[mode label] minimal jumlah frame berlabel agar GOOD")
-    ap.add_argument("--label-ratio", type=float, default=0.0,
-                    help="[mode label] (opsional) minimal porsi frame berlabel; 0 = tidak dipakai")
-    ap.add_argument("--label-margin", type=float, default=0.08,
-                    help="[mode label] pelebaran kotak botol saat memeriksa letak label (fraksi)")
-    ap.add_argument("--verdict-delay", type=int, default=int(cfg["verdict_delay"]),
-                    help="[mode kualitas] tunda vonis N frame setelah menyeberang garis "
-                         "(default dari vision_config.json; 0 = langsung)")
-    ap.add_argument("--label-window", type=int, default=30,
-                    help="[mode label] jumlah frame terakhir yang dinilai")
-    ap.add_argument("--label-conf", type=float, default=0.3,
-                    help="[mode label] conf minimal deteksi label")
-    ap.add_argument("--ng-classes", type=int, nargs="*", default=[],
-                    help="[mode kelas] id kelas NOTGOOD")
-    ap.add_argument("--ng-names", nargs="*", default=[],
-                    help="[mode kelas] nama kelas NOTGOOD, mis. notgood")
-    ap.add_argument("--ng-weight", type=float, default=1.0,
-                    help="[mode kelas] pengali suara NOTGOOD (>1 = lebih sensitif)")
+    ap.add_argument(
+        "--label-min-frames",
+        type=int,
+        default=2,
+        help="[mode label] minimal jumlah frame berlabel agar GOOD",
+    )
+    ap.add_argument(
+        "--label-ratio",
+        type=float,
+        default=0.0,
+        help="[mode label] (opsional) minimal porsi frame berlabel; 0 = tidak dipakai",
+    )
+    ap.add_argument(
+        "--label-margin",
+        type=float,
+        default=0.08,
+        help="[mode label] pelebaran kotak botol saat memeriksa letak label (fraksi)",
+    )
+    ap.add_argument(
+        "--verdict-delay",
+        type=int,
+        default=int(cfg["verdict_delay"]),
+        help="[mode kualitas] tunda vonis N frame setelah menyeberang garis "
+        "(default dari vision_config.json; 0 = langsung)",
+    )
+    ap.add_argument(
+        "--label-window",
+        type=int,
+        default=30,
+        help="[mode label] jumlah frame terakhir yang dinilai",
+    )
+    ap.add_argument(
+        "--label-conf",
+        type=float,
+        default=0.3,
+        help="[mode label] conf minimal deteksi label",
+    )
+    ap.add_argument(
+        "--ng-classes",
+        type=int,
+        nargs="*",
+        default=[],
+        help="[mode kelas] id kelas NOTGOOD",
+    )
+    ap.add_argument(
+        "--ng-names",
+        nargs="*",
+        default=[],
+        help="[mode kelas] nama kelas NOTGOOD, mis. notgood",
+    )
+    ap.add_argument(
+        "--ng-weight",
+        type=float,
+        default=1.0,
+        help="[mode kelas] pengali suara NOTGOOD (>1 = lebih sensitif)",
+    )
     args = ap.parse_args(argv)
     args.config_path = known.config
     args.config_data = cfg
@@ -1062,18 +1446,31 @@ def main():
             pass
 
     cfg_file = Path(args.config_path)
-    print(f"[info] config: {cfg_file} {'(ditemukan)' if cfg_file.exists() else '(tidak ada, memakai default)'}")
-    print(f"[info] default operasional: line={args.line} direction={args.direction} "
-          f"verdict_delay={args.verdict_delay} mqtt={args.mqtt_broker}:{args.mqtt_port}/{args.mqtt_topic} "
-          f"stream_port={args.stream_port}")
+    print(
+        f"[info] config: {cfg_file} {'(ditemukan)' if cfg_file.exists() else '(tidak ada, memakai default)'}"
+    )
+    print(
+        f"[info] default operasional: line={args.line} direction={args.direction} "
+        f"verdict_delay={args.verdict_delay} mqtt={args.mqtt_broker}:{args.mqtt_port}/{args.mqtt_topic} "
+        f"stream_port={args.stream_port}"
+    )
     try:
-        cv2.ocl.setUseOpenCL(False)   # jangan rebutan iGPU dengan OpenVINO
+        cv2.ocl.setUseOpenCL(False)  # jangan rebutan iGPU dengan OpenVINO
     except Exception:
         pass
 
     conf_min = min(args.conf, args.conf_low) if args.conf_low > 0 else args.conf
-    det = AsyncDetector(args.model, args.device, conf_min, args.iou, args.classes, args.imgsz,
-                        args.num_requests, args.perf_hint, args.cache_dir or None)
+    det = AsyncDetector(
+        args.model,
+        args.device,
+        conf_min,
+        args.iou,
+        args.classes,
+        args.imgsz,
+        args.num_requests,
+        args.perf_hint,
+        args.cache_dir or None,
+    )
 
     print(f"[info] kelas model: {det.names or '(tidak ada metadata)'}")
     ng_set = set(args.ng_classes or [])
@@ -1085,14 +1482,20 @@ def main():
         if args.label_class is None or args.bottle_class is None:
             raise SystemExit("Mode label butuh --bottle-class DAN --label-class")
         if ng_set:
-            raise SystemExit("Pilih satu: mode label (--label-class) ATAU mode kelas (--ng-*)")
+            raise SystemExit(
+                "Pilih satu: mode label (--label-class) ATAU mode kelas (--ng-*)"
+            )
         bottle_cls = resolve_cls(args.bottle_class, det.names)
         label_cls = resolve_cls(args.label_class, det.names)
-        print(f"[info] mode LABEL | botol=id {bottle_cls} | label=id {label_cls} | "
-              f"GOOD bila label terlihat >= {args.label_min_frames} frame dalam {args.label_window} frame terakhir"
-              f"{f' (rasio >= {args.label_ratio:.0%})' if args.label_ratio > 0 else ''}")
+        print(
+            f"[info] mode LABEL | botol=id {bottle_cls} | label=id {label_cls} | "
+            f"GOOD bila label terlihat >= {args.label_min_frames} frame dalam {args.label_window} frame terakhir"
+            f"{f' (rasio >= {args.label_ratio:.0%})' if args.label_ratio > 0 else ''}"
+        )
     elif ng_set:
-        print(f"[info] mode KELAS | kelas NOTGOOD = {sorted(ng_set)} | bobot = {args.ng_weight}")
+        print(
+            f"[info] mode KELAS | kelas NOTGOOD = {sorted(ng_set)} | bobot = {args.ng_weight}"
+        )
     quality_on = label_mode or bool(ng_set)
 
     def track_verdict(t):
@@ -1102,17 +1505,48 @@ def main():
 
     # ---- sumber
     is_usb = args.source.isdigit()
-    is_stream = args.source.lower().startswith(("http://", "https://", "rtsp://", "rtmp://", "udp://"))
+    is_stream = args.source.lower().startswith(
+        ("http://", "https://", "rtsp://", "rtmp://", "udp://")
+    )
     is_live = is_usb or is_stream
+    cam_backend_used = None
     if is_usb:
-        backend = cv2.CAP_DSHOW if sys.platform.startswith("win") else cv2.CAP_ANY
-        cap = cv2.VideoCapture(int(args.source), backend)
+        idx = int(args.source)
+        win = sys.platform.startswith("win")
+        if args.cam_backend == "auto":
+            backends = (
+                [("MSMF", cv2.CAP_MSMF), ("ANY", cv2.CAP_ANY), ("DSHOW", cv2.CAP_DSHOW)]
+                if win
+                else [("ANY", cv2.CAP_ANY)]
+            )
+        else:
+            flag = {"msmf": cv2.CAP_MSMF, "dshow": cv2.CAP_DSHOW, "any": cv2.CAP_ANY}[
+                args.cam_backend
+            ]
+            backends = [(args.cam_backend.upper(), flag)]
+        cap = None
+        tried = []
+        for name, flag in backends:
+            tried.append(name)
+            c = cv2.VideoCapture(idx, flag)
+            if c.isOpened():
+                cap = c
+                cam_backend_used = name
+                break
+            c.release()
+        if cap is None:
+            raise SystemExit(
+                f"Tidak bisa membuka kamera index {idx} "
+                f"(backend dicoba: {', '.join(tried)})"
+            )
     elif is_stream:
-        os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "fflags;nobuffer|flags;low_delay")
+        os.environ.setdefault(
+            "OPENCV_FFMPEG_CAPTURE_OPTIONS", "fflags;nobuffer|flags;low_delay"
+        )
         cap = cv2.VideoCapture(args.source, cv2.CAP_FFMPEG)
     else:
         cap = cv2.VideoCapture(args.source)
-    if not cap.isOpened():
+    if cap is None or not cap.isOpened():
         raise SystemExit(f"Tidak bisa membuka sumber: {args.source}")
     if is_live and not args.no_cam_tuning:
         cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
@@ -1124,7 +1558,7 @@ def main():
     W = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or 0
     H = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or 0
     f0 = None
-    for _ in range(5 if is_live else 1):   # kamera butuh beberapa frame untuk "bangun"
+    for _ in range(5 if is_live else 1):  # kamera butuh beberapa frame untuk "bangun"
         ok0, f0 = cap.read()
         if ok0:
             break
@@ -1134,7 +1568,12 @@ def main():
             cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
     W, H = W or 640, H or 480
     fps_src = cap.get(cv2.CAP_PROP_FPS) or float(args.cam_fps)
-    print(f"[info] sumber {args.source} | {W}x{H}")
+    if is_usb:
+        print(
+            f"[info] sumber {args.source} | kamera backend={cam_backend_used} | {W}x{H}"
+        )
+    else:
+        print(f"[info] sumber {args.source} | {W}x{H}")
 
     line_text = args.line
     if args.pick_line:
@@ -1149,11 +1588,26 @@ def main():
     a, b = parse_line(line_text, W, H)
     roi = parse_roi(args.roi, W, H)
 
-    tracker = Tracker(args.max_dist, args.max_age, args.ref_point, args.conf)
-    counter = LineCounter(a, b, args.hyst, args.direction, args.min_hits, args.one_way)
+    tracker = Tracker(
+        args.max_dist,
+        args.max_age,
+        args.ref_point,
+        args.conf,
+        args.gate_growth,
+        args.gate_max_factor,
+        debug=args.diag,
+    )
+    counter = LineCounter(
+        a, b, args.hyst, args.direction, args.min_hits, args.one_way, debug=args.diag
+    )
     save_ng = not args.no_notgood_snapshot
-    mqtt = Mqtt(args.mqtt_broker, args.mqtt_port, args.mqtt_topic, args.device_id,
-                print_payload=args.mqtt_print_payload)
+    mqtt = Mqtt(
+        args.mqtt_broker,
+        args.mqtt_port,
+        args.mqtt_topic,
+        args.device_id,
+        print_payload=args.mqtt_print_payload,
+    )
 
     # ---- live preview MJPEG (opsional; server di daemon thread)
     preview = PreviewStream(args.stream_port)
@@ -1165,25 +1619,56 @@ def main():
     session.mkdir(parents=True, exist_ok=True)
     ev_file = open(session / "events.csv", "w", newline="", encoding="utf-8")
     ev_log = csv.writer(ev_file)
-    ev_log.writerow(["timestamp_iso", "waktu_video_detik", "frame", "id", "arah", "total",
-                     "cx", "cy", "conf", "fps", "kelas"])
+    ev_log.writerow(
+        [
+            "timestamp_iso",
+            "waktu_video_detik",
+            "frame",
+            "id",
+            "arah",
+            "total",
+            "cx",
+            "cy",
+            "conf",
+            "fps",
+            "kelas",
+        ]
+    )
     writer = None
     raw_writer = None
     draw = args.show or args.save
     wfps = fps_src if not is_live else float(args.cam_fps)
     if args.save:
-        writer = cv2.VideoWriter(str(session / "annotated.mp4"),
-                                 cv2.VideoWriter_fourcc(*"mp4v"), wfps, (W, H))
-    if args.save_raw:   # frame asli sebelum anotasi/HUD; fps & ukuran sama dengan annotated.mp4
-        raw_writer = cv2.VideoWriter(str(session / "raw.mp4"),
-                                     cv2.VideoWriter_fourcc(*"mp4v"), wfps, (W, H))
+        writer = cv2.VideoWriter(
+            str(session / "annotated.mp4"),
+            cv2.VideoWriter_fourcc(*"mp4v"),
+            wfps,
+            (W, H),
+        )
+    if (
+        args.save_raw
+    ):  # frame asli sebelum anotasi/HUD; fps & ukuran sama dengan annotated.mp4
+        raw_writer = cv2.VideoWriter(
+            str(session / "raw.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), wfps, (W, H)
+        )
     print(f"[info] sesi: {session}")
 
     per_minute = {}
     qc = {"good": 0, "notgood": 0}
-    st = dict(fps=0.0, lat=0.0, t_prev=time.perf_counter(), processed=0, snaps=0,
-              ng_snaps=0, last_save=time.time(), min_fps=1e9, max_fps=0.0)
-    rate_times = deque()          # waktu (wall) botol-botol yang baru lewat, untuk laju 60 detik
+    st = dict(
+        fps=0.0,
+        lat=0.0,
+        t_prev=time.perf_counter(),
+        processed=0,
+        snaps=0,
+        ng_snaps=0,
+        last_save=time.time(),
+        min_fps=1e9,
+        max_fps=0.0,
+    )
+    rate_times = (
+        deque()
+    )  # waktu (wall) botol-botol yang baru lewat, untuk laju 60 detik
     t_start = time.time()
 
     def current_rate():
@@ -1195,11 +1680,18 @@ def main():
         return len(rate_times) * 60.0 / span
 
     def save_state(final=False):
-        data = dict(total=counter.total, in_count=counter.n_in, out_count=counter.n_out,
-                    good=qc["good"], notgood=qc["notgood"],
-                    rate_per_min=round(current_rate(), 2),
-                    frames=st["processed"], updated=datetime.now(WIB).isoformat(timespec="seconds"),
-                    mqtt_connected=bool(mqtt.connected), final=final)
+        data = dict(
+            total=counter.total,
+            in_count=counter.n_in,
+            out_count=counter.n_out,
+            good=qc["good"],
+            notgood=qc["notgood"],
+            rate_per_min=round(current_rate(), 2),
+            frames=st["processed"],
+            updated=datetime.now(WIB).isoformat(timespec="seconds"),
+            mqtt_connected=bool(mqtt.connected),
+            final=final,
+        )
         try:
             (session / "state.json").write_text(json.dumps(data), encoding="utf-8")
         except Exception:
@@ -1207,18 +1699,32 @@ def main():
 
     def render(f_disp, final=False):
         fw = f_disp.shape[1]
-        txt = (f"TOTAL:{counter.total} in:{counter.n_in} out:{counter.n_out} "
-               f"FPS:{st['fps']:.1f} lat:{st['lat']:.0f}ms")
+        txt = (
+            f"TOTAL:{counter.total} in:{counter.n_in} out:{counter.n_out} "
+            f"FPS:{st['fps']:.1f} lat:{st['lat']:.0f}ms"
+        )
         if quality_on:
             txt += f" GOOD:{qc['good']} NOTGOOD:{qc['notgood']}"
         cv2.rectangle(f_disp, (0, 0), (fw, 30), (255, 255, 255), -1)
-        cv2.putText(f_disp, txt, (8, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (20, 20, 20), 2,
-                    cv2.LINE_AA)
+        cv2.putText(
+            f_disp,
+            txt,
+            (8, 22),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.65,
+            (20, 20, 20),
+            2,
+            cv2.LINE_AA,
+        )
         if writer is not None:
             writer.write(f_disp)
         if args.show and not final:
             h_d, w_d = f_disp.shape[:2]
-            small = (cv2.resize(f_disp, (1000, int(h_d * 1000 / w_d))) if w_d > 1000 else f_disp)
+            small = (
+                cv2.resize(f_disp, (1000, int(h_d * 1000 / w_d)))
+                if w_d > 1000
+                else f_disp
+            )
             cv2.imshow("Hitung botol (q = berhenti, s = snapshot)", small)
             k = cv2.waitKey(1) & 0xFF
             if k == ord("s"):
@@ -1229,7 +1735,7 @@ def main():
             if k in (ord("q"), 27):
                 raise KeyboardInterrupt
 
-    held = []   # vonis yang ditunda (--verdict-delay)
+    held = []  # vonis yang ditunda (--verdict-delay)
 
     def save_notgood_snapshot(base, t, frame, want_b64=True):
         """Simpan frame + bounding box + ID botol ke <sesi>/notgood_snapshots/.
@@ -1262,15 +1768,33 @@ def main():
         if fallback:
             label += " (kotak vonis)"
         (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.6, 2)
-        lx = max(0, min(x1, W - tw - 12))          # seluruh kotak teks masuk frame
-        ty = max(th + 8, min(y1 - 8, H - 6))       # jangan keluar frame atas/bawah
+        lx = max(0, min(x1, W - tw - 12))  # seluruh kotak teks masuk frame
+        ty = max(th + 8, min(y1 - 8, H - 6))  # jangan keluar frame atas/bawah
         cv2.rectangle(img, (lx, ty - th - 6), (lx + tw + 8, ty + 4), (0, 0, 255), -1)
-        cv2.putText(img, label, (lx + 4, ty), cv2.FONT_HERSHEY_SIMPLEX, 0.6,
-                    (255, 255, 255), 2, cv2.LINE_AA)
-        cv2.putText(img, f"NOTGOOD  ID {ev['tid']}  {base['wall']}", (10, 26),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2, cv2.LINE_AA)
+        cv2.putText(
+            img,
+            label,
+            (lx + 4, ty),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.6,
+            (255, 255, 255),
+            2,
+            cv2.LINE_AA,
+        )
+        cv2.putText(
+            img,
+            f"NOTGOOD  ID {ev['tid']}  {base['wall']}",
+            (10, 26),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.7,
+            (0, 0, 255),
+            2,
+            cv2.LINE_AA,
+        )
         b64 = encode_thumb_b64(img) if want_b64 else None
-        if not save_ng:   # foto lokal dimatikan, tapi payload MQTT tetap boleh membawa b64
+        if (
+            not save_ng
+        ):  # foto lokal dimatikan, tapi payload MQTT tetap boleh membawa b64
             return None, b64
         st["ng_snaps"] += 1
         folder = session / "notgood_snapshots"
@@ -1291,21 +1815,45 @@ def main():
         verdict = track_verdict(t) if quality_on else None
         if verdict:
             qc[verdict] += 1
-        ev_log.writerow([base["wall"], round(base["ts"], 2), base["fno"], ev["tid"],
-                         ev["direction"], base["total"], round(ev["cx"], 1), round(ev["cy"], 1),
-                         round(ev["conf"], 3), round(base["fps"], 1), verdict or "-"])
+        ev_log.writerow(
+            [
+                base["wall"],
+                round(base["ts"], 2),
+                base["fno"],
+                ev["tid"],
+                ev["direction"],
+                base["total"],
+                round(ev["cx"], 1),
+                round(ev["cy"], 1),
+                round(ev["conf"], 3),
+                round(base["fps"], 1),
+                verdict or "-",
+            ]
+        )
         ev_file.flush()
         snap_b64 = snap_name = None
         if verdict == "notgood" and (save_ng or not args.no_ng_payload):
             snap_path, snap_b64 = save_notgood_snapshot(
-                base, t, frame, want_b64=not args.no_ng_payload)
+                base, t, frame, want_b64=not args.no_ng_payload
+            )
             if snap_path is not None:
                 snap_name = snap_path.name
         payload = mqtt_payload(
-            args.device_id, base["total"], base["n_in"], base["n_out"],
-            qc["good"], qc["notgood"], verdict, ev["tid"],
-            current_rate(), st["fps"], st["lat"], timestamp=base["wall"],
-            snapshot_b64=snap_b64, snapshot_name=snap_name)
+            args.device_id,
+            base["total"],
+            base["n_in"],
+            base["n_out"],
+            qc["good"],
+            qc["notgood"],
+            verdict,
+            ev["tid"],
+            current_rate(),
+            st["fps"],
+            st["lat"],
+            timestamp=base["wall"],
+            snapshot_b64=snap_b64,
+            snapshot_name=snap_name,
+        )
         mqtt.publish(payload)
 
     def flush_pending():
@@ -1314,36 +1862,65 @@ def main():
         held.clear()
 
     def handle(frame, dets, fno, ts, lat_ms, final=False):
+        ft0 = time.perf_counter() if _profile else None
         label_dets = []
-        if label_mode:   # label hanya bukti; hanya botol yang difilter/digabung/dilacak/dihitung
-            label_dets = [d for d in dets if d[5] == label_cls and d[4] >= args.label_conf]
+        if (
+            label_mode
+        ):  # label hanya bukti; hanya botol yang difilter/digabung/dilacak/dihitung
+            label_dets = [
+                d for d in dets if d[5] == label_cls and d[4] >= args.label_conf
+            ]
             dets = [d for d in dets if d[5] == bottle_cls]
         dets = filter_dets(dets, roi, args.min_box_h, args.max_box_w, args.max_box_h)
         dets = merge_x_overlap(dets, args.merge_x, args.merge_ratio, args.merge_gap)
+        if _profile:
+            t0 = time.perf_counter()
         active = tracker.update(dets)
+        if _profile:
+            _profile["tracker_update"].append((time.perf_counter() - t0) * 1000)
         if label_mode:
+            if _profile:
+                t0 = time.perf_counter()
             assign_labels(active, label_dets, args.label_window, args.label_margin)
+            if _profile:
+                _profile["assign_labels"].append((time.perf_counter() - t0) * 1000)
+        if _profile:
+            t0 = time.perf_counter()
         for ev in counter.update(active):
             m = int(ts // 60)
             per_minute[m] = per_minute.get(m, 0) + 1
             rate_times.append(time.time())
-            base = dict(wall=datetime.now(WIB).isoformat(timespec="milliseconds"),
-                        ts=ts, fno=fno, ev=ev, total=counter.total, n_in=counter.n_in,
-                        n_out=counter.n_out, fps=st["fps"])
+            base = dict(
+                wall=datetime.now(WIB).isoformat(timespec="milliseconds"),
+                ts=ts,
+                fno=fno,
+                ev=ev,
+                total=counter.total,
+                n_in=counter.n_in,
+                n_out=counter.n_out,
+                fps=st["fps"],
+            )
             t_ev = active[ev["tid"]]
             if quality_on and args.verdict_delay > 0:
                 # simpan frame + kotak saat melintas sebagai cadangan bila sesi berakhir
                 # sebelum vonis jatuh tempo; keduanya harus dari momen yang sama
                 base["det_box"] = t_ev["det"][:4]
-                base["frame"] = (frame.copy()
-                                 if (save_ng or not args.no_ng_payload) else None)
+                base["frame"] = (
+                    frame.copy() if (save_ng or not args.no_ng_payload) else None
+                )
                 held.append(dict(due=fno + args.verdict_delay, base=base, t=t_ev))
             else:
                 finalize(base, t_ev, frame)
-        if held:   # vonis tertunda yang sudah jatuh tempo
+        if _profile:
+            _profile["linecounter_update"].append((time.perf_counter() - t0) * 1000)
+        if held:  # vonis tertunda yang sudah jatuh tempo
+            if _profile:
+                t0 = time.perf_counter()
             for p in [p for p in held if fno >= p["due"]]:
                 held.remove(p)
                 finalize(p["base"], p["t"], frame)
+            if _profile:
+                _profile["verdict_ops"].append((time.perf_counter() - t0) * 1000)
 
         now = time.perf_counter()
         inst = 1.0 / max(now - st["t_prev"], 1e-6)
@@ -1351,35 +1928,76 @@ def main():
         st["fps"] = inst if st["processed"] == 0 else 0.9 * st["fps"] + 0.1 * inst
         st["lat"] = lat_ms if st["processed"] == 0 else 0.9 * st["lat"] + 0.1 * lat_ms
         if st["processed"] > 30:
-            st["min_fps"], st["max_fps"] = min(st["min_fps"], inst), max(st["max_fps"], inst)
+            st["min_fps"], st["max_fps"] = (
+                min(st["min_fps"], inst),
+                max(st["max_fps"], inst),
+            )
         st["processed"] += 1
         if time.time() - st["last_save"] > 5:
             save_state()
             st["last_save"] = time.time()
 
-        if raw_writer is not None:   # tulis SEBELUM frame digambar, agar benar-benar tanpa anotasi/HUD
+        if (
+            raw_writer is not None
+        ):  # tulis SEBELUM frame digambar, agar benar-benar tanpa anotasi/HUD
+            if _profile:
+                t0 = time.perf_counter()
             raw_writer.write(frame)
+            if _profile:
+                _profile["video_writer"].append((time.perf_counter() - t0) * 1000)
 
         if draw or preview.has_clients:
+            if _profile:
+                t0 = time.perf_counter()
             for tid, t in active.items():
                 x1, y1, x2, y2, cf, cl = t["det"]
+                # Warna hijau HANYA untuk track yang sudah benar-benar melewati garis
+                # (counted). Track baru selalu netral (biru) sampai transisi hitungan.
+                is_ng = quality_on and t["counted"] and track_verdict(t) == "notgood"
                 color = (0, 200, 0) if t["counted"] else (255, 160, 0)
-                is_ng = quality_on and track_verdict(t) == "notgood"
                 if is_ng:
                     color = (0, 0, 255)
                 cv2.rectangle(frame, (int(x1), int(y1)), (int(x2), int(y2)), color, 2)
-                cv2.putText(frame, f"#{tid} {det.names.get(cl, cl)} {cf:.2f}" + (" NOTGOOD" if is_ng else ""),
-                            (int(x1), max(15, int(y1) - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.5,
-                            color, 1, cv2.LINE_AA)
-            for ld in label_dets:   # kotak tipis kuning = label terdeteksi
-                cv2.rectangle(frame, (int(ld[0]), int(ld[1])), (int(ld[2]), int(ld[3])),
-                              (0, 220, 255), 1)
-            cv2.line(frame, (int(a[0]), int(a[1])), (int(b[0]), int(b[1])), (0, 0, 255), 2)
+                cv2.putText(
+                    frame,
+                    f"#{tid} {det.names.get(cl, cl)} {cf:.2f}"
+                    + (" NOTGOOD" if is_ng else ""),
+                    (int(x1), max(15, int(y1) - 6)),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.5,
+                    color,
+                    1,
+                    cv2.LINE_AA,
+                )
+            for ld in label_dets:  # kotak tipis kuning = label terdeteksi
+                cv2.rectangle(
+                    frame,
+                    (int(ld[0]), int(ld[1])),
+                    (int(ld[2]), int(ld[3])),
+                    (0, 220, 255),
+                    1,
+                )
+            cv2.line(
+                frame, (int(a[0]), int(a[1])), (int(b[0]), int(b[1])), (0, 0, 255), 2
+            )
             if roi is not None:
-                cv2.rectangle(frame, (int(roi[0]), int(roi[1])), (int(roi[2]), int(roi[3])),
-                              (255, 255, 0), 1)
+                cv2.rectangle(
+                    frame,
+                    (int(roi[0]), int(roi[1])),
+                    (int(roi[2]), int(roi[3])),
+                    (255, 255, 0),
+                    1,
+                )
             render(frame, final)
-            preview.publish(frame)   # no-op bila tidak ada client / preview nonaktif
+            if _profile:
+                _profile["render"].append((time.perf_counter() - t0) * 1000)
+            if _profile:
+                t0 = time.perf_counter()
+            preview.publish(frame)  # no-op bila tidak ada client / preview nonaktif
+            if _profile:
+                _profile["imencode"].append((time.perf_counter() - t0) * 1000)
+        if _profile:
+            _profile["frame_total"].append((time.perf_counter() - ft0) * 1000)
 
     # ---- loop utama
     pending, order = {}, []
@@ -1387,7 +2005,13 @@ def main():
     def drain(final=False):
         while order:
             fid = order[0]
+            if _profile:
+                t0 = time.perf_counter()
+            else:
+                t0 = None
             res = det.try_get(fid)
+            if _profile:
+                _profile["wait_detector"].append((time.perf_counter() - t0) * 1000)
             if res is None:
                 break
             order.pop(0)
@@ -1451,21 +2075,37 @@ def main():
         f"Device       : {det.exec_device} | preproc-in-model={det.ov_preproc}",
         f"Garis        : {a} -> {b} | hyst={args.hyst} | one-way={args.one_way} | arah={args.direction}",
         f"conf/conf-low: {args.conf}/{args.conf_low} | min-hits={args.min_hits} | merge-x={args.merge_x}",
+        f"Tracker gate : max-dist={args.max_dist} growth={args.gate_growth} "
+        f"max-factor={args.gate_max_factor} | track lahir={tracker.n_born} stale={tracker.n_stale} "
+        f"| arah ditolak={counter.rejected}",
         f"Frame        : {st['processed']}",
-        f"FPS rata2    : {st['processed'] / elapsed:.1f}" if elapsed > 0 else "FPS rata2    : -",
+        f"FPS rata2    : {st['processed'] / elapsed:.1f}"
+        if elapsed > 0
+        else "FPS rata2    : -",
         f"FPS min/max  : {0 if st['min_fps'] > 1e8 else st['min_fps']:.1f} / {st['max_fps']:.1f}",
         f"Latensi rata2: {st['lat']:.0f} ms",
-        (f"Live preview : http://0.0.0.0:{args.stream_port}/video_feed"
-         if preview.active else "Live preview : nonaktif (--stream-port 0)"),
+        (
+            f"Live preview : http://0.0.0.0:{args.stream_port}/video_feed"
+            if preview.active
+            else "Live preview : nonaktif (--stream-port 0)"
+        ),
         "",
         f"TOTAL        : {counter.total} (masuk {counter.n_in}, keluar {counter.n_out})",
         f"ID dilepas   : {counter.releases}",
-        (f"Kualitas     : GOOD {qc['good']} | NOTGOOD {qc['notgood']} "
-         f"({'mode label' if label_mode else 'mode kelas ' + str(sorted(ng_set))})"
-         if quality_on else "Kualitas     : nonaktif"),
-        (f"Bukti NG     : {st['ng_snaps']} foto -> {session / 'notgood_snapshots'}"
-         if save_ng else "Bukti NG     : nonaktif"),
-        f"Laju         : {counter.total / (elapsed / 60):.1f} /menit" if elapsed > 0 else "",
+        (
+            f"Kualitas     : GOOD {qc['good']} | NOTGOOD {qc['notgood']} "
+            f"({'mode label' if label_mode else 'mode kelas ' + str(sorted(ng_set))})"
+            if quality_on
+            else "Kualitas     : nonaktif"
+        ),
+        (
+            f"Bukti NG     : {st['ng_snaps']} foto -> {session / 'notgood_snapshots'}"
+            if save_ng
+            else "Bukti NG     : nonaktif"
+        ),
+        f"Laju         : {counter.total / (elapsed / 60):.1f} /menit"
+        if elapsed > 0
+        else "",
         "",
         "--- Per menit ---",
         *[f"  menit ke-{m + 1}: {per_minute.get(m, 0)}" for m in range(n_min)],
@@ -1473,6 +2113,8 @@ def main():
     (session / "summary.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print("\n".join(lines))
     print(f"\nFolder sesi: {session}")
+    if _profile:
+        _profile_report()
 
 
 if __name__ == "__main__":

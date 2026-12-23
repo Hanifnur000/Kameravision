@@ -5,6 +5,7 @@
   "line": "0.6,0,0.6,1",
   "direction": "out",
   "verdict_delay": 3,
+  "cam_backend": "auto",
   "mqtt_broker": "localhost",
   "mqtt_port": 1883,
   "mqtt_topic": "vision/botol/count",

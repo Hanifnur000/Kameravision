@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { memo, useEffect, useMemo, useState } from 'react'
 import { formatDate, formatDecimal, formatNumber, formatTime } from '../lib/format'
 
 const PAGE_SIZE = 25
@@ -15,7 +15,7 @@ function VerdictBadge({ value }) {
   return <span className="badge badge-sm neutral">{value}</span>
 }
 
-export default function LogTable({ logs = [], scopeKey = 'auto', limit = 200 }) {
+function LogTable({ logs = [], scopeKey = 'auto', limit = 200 }) {
   const [filter, setFilter] = useState('ALL')
   const [visible, setVisible] = useState(PAGE_SIZE)
 
@@ -23,19 +23,22 @@ export default function LogTable({ logs = [], scopeKey = 'auto', limit = 200 }) 
     setVisible(PAGE_SIZE)
   }, [filter, scopeKey])
 
-  const counts = useMemo(
-    () => ({
-      ALL: logs.length,
-      GOOD: logs.filter((row) => row.verdict === 'GOOD').length,
-      NOTGOOD: logs.filter((row) => row.verdict === 'NOTGOOD').length,
-    }),
-    [logs],
-  )
-
-  const filtered = useMemo(
-    () => (filter === 'ALL' ? logs : logs.filter((row) => row.verdict === filter)),
-    [logs, filter],
-  )
+  const { counts, filtered } = useMemo(() => {
+    const counts = { ALL: logs.length, GOOD: 0, NOTGOOD: 0 }
+    const good = []
+    const notgood = []
+    for (const row of logs) {
+      if (row.verdict === 'GOOD') {
+        counts.GOOD += 1
+        good.push(row)
+      } else if (row.verdict === 'NOTGOOD') {
+        counts.NOTGOOD += 1
+        notgood.push(row)
+      }
+    }
+    const filtered = filter === 'ALL' ? logs : filter === 'GOOD' ? good : notgood
+    return { counts, filtered }
+  }, [logs, filter])
 
   const shown = filtered.slice(0, visible)
   const hasMore = filtered.length > visible
@@ -93,9 +96,9 @@ export default function LogTable({ logs = [], scopeKey = 'auto', limit = 200 }) 
                 </tr>
               </thead>
               <tbody>
-                {shown.map((row, index) => (
+                {shown.map((row) => (
                   <tr
-                    key={`${row.timestamp}-${row.bottle_id ?? row.total_count}-${index}`}
+                    key={`${row.timestamp}-${row.bottle_id ?? row.total_count}-${row.total_count}`}
                     className={row.verdict === 'NOTGOOD' ? 'row-bad' : ''}
                   >
                     <td>
@@ -154,3 +157,5 @@ export default function LogTable({ logs = [], scopeKey = 'auto', limit = 200 }) 
     </section>
   )
 }
+
+export default memo(LogTable)

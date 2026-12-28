@@ -1,5 +1,5 @@
-﻿# Python & Virtual Environments
-venv*/
+﻿# --- Python & Virtual Environments ---
+venv/
 .venv/
 env/
 __pycache__/
@@ -7,20 +7,7 @@ __pycache__/
 *.pyo
 .pytest_cache/
 
-# AI Model Weights & Media
-*.pt
-*.onnx
-*.bin
-*.xml
-yolov8*_openvino_model/
-vision/benchmark_ai/*_openvino_model/
-*.mp4
-*.avi
-*.mov
-*.mkv
-*.zip
-
-# Node.js & Frontend Build
+# --- Node.js & Frontend Build ---
 node_modules/
 npm-debug.log*
 dist/
@@ -28,52 +15,61 @@ dashboard/dist/
 build/
 .vite/
 
-# Environment Variables
+# --- Environment Variables ---
 .env
 .env.local
 .env.*.local
 bridge/.env
 !.env.example
 
-# OS, Editor & Logs
-struktur.txt
-struktur1.txt
-struktur_proyek.md
-*.log
-*.errors.txt
+# --- OS, Editor & Logs ---
 .DS_Store
 Thumbs.db
 .vscode/
+*.log
+*.errors.txt
+struktur.txt
+struktur1.txt
+struktur_proyek.md
 
-# Project Generated Artifacts (jangan commit data hasil runtime)
-outputs/
-runs/
-bridge/data_log.json*
-bridge/*.bak
-bridge/session_archives/
-session-*.md
+# --- AI Models & Media (General) ---
+# Ignore all model binaries and videos by default
+*.pt
+*.onnx
+*.bin
+*.xml
+*.mp4
+*.avi
+*.mov
+*.mkv
+*.zip
 
-# Folder kerja / model pretrained yang tidak ikut repositori
+# Ignore specific model folders unless explicitly allowed
+yolov8*_openvino_model/
+vision/benchmark_ai/*_openvino_model/
 vision/yolov8*.pt
 vision/benchmark_ai/yolov8*.pt
 vision/benchmark_ai/laptop gaming tes intel/
 
-# PENGECUALIAN: file model & dataset inti tetap di-track Git
-!vision/benchmark_ai/best.pt
-!vision/benchmark_ai/best.onnx
-
-# Tambahan Runtime & Model Produksi Terbaru
-ov_cache/
+# --- Project Generated Artifacts (Runtime) ---
+outputs/
+runs/
 notgood_snapshots/
-bridge/data_log*.json
-!vision/best2_openvino_model/
-!vision/best2_openvino_model/**
-
-bridge/session_archives/*.json
-
 logs/
+session-*.md
 
-bridge/snapshots/
-bridge/session_archives/
+# --- Bridge & Dashboard Data ---
 bridge/data_log.json
 bridge/data_log.backup-*.json
+bridge/snapshots/
+bridge/session_archives/
+
+# --- OpenVINO Cache & Local Models ---
+ov_cache*/
+models/
+
+# --- EXCEPTIONS (Keep these tracked in Git) ---
+!vision/benchmark_ai/best.pt
+!vision/benchmark_ai/best.onnx
+!vision/best2_openvino_model/
+!vision/best2_openvino_model/**

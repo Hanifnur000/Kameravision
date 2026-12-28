@@ -1,6 +1,11 @@
 # Panduan Trial Line — Kameravision (Bottle Counting & QC)
 
-Panduan ini ditujukan untuk **trial offline sistem penghitung & deteksi label** di lini konveyor (tanpa MQTT/bridge/database).
+Panduan ini ditujukan untuk **trial offline sistem penghitung & deteksi label** di lini konveyor (tanpa MQTT/bridge/database), memakai baseline konfigurasi yang sudah tervalidasi di branch `perf/optimasi`.
+
+> **Catatan Cakupan Model Saat Ini:** 
+> Deteksi memakai 2 kelas (`botol` dan `label`) dengan guard rasio frame. 
+> - **Baseline Aktif:** `label_ratio: 0.5` (Botol harus terlihat labelnya minimal 50% dari jendela 30 frame terakhir).
+> - **Keterbatasan:** Kasus *partial occlusion* kecil (misalnya stiker/gangguan kecil yang tidak menurunkan rasio label di bawah 50%) masih bisa lolos ke `GOOD`. Ini dicatat sebagai backlog Dataset v2.
 
 ---
 
@@ -11,7 +16,7 @@ Total waktu di line yang disarankan sekitar **15–20 menit**:
 | Sesi | Durasi | Tujuan |
 | :--- | :---: | :--- |
 | **Sesi 0 — Kalibrasi** | 1–2 menit | Cek sudut webcam, pencahayaan, posisi garis merah (`-PickLine`), dan arah gerak botol. |
-| **Sesi 1 — Trial Utama** | **3–5 menit** | Rekam video `annotated` + `raw` (~120–200 botol pada laju ~40 botol/menit). Selipkan 3–5 botol tanpa label / label ditutup kertas jika memungkinkan. |
+| **Sesi 1 — Trial Utama** | **3–5 menit** | Rekam video `annotated` + `raw` (~120–200 botol pada laju ~40 botol/menit). Selipkan 3–5 botol tanpa label / label ditutup penuh jika memungkinkan. |
 | **Sesi 2 — Opsional (Kondisi Sulit)** | 2–3 menit | Rekam klip terpisah saat botol sangat rapat, tangan operator melintas, atau lampu silau sebagai bahan evaluasi model berikutnya. |
 
 > **Catatan:** Jangan langsung merekam 20–30 menit dalam satu sesi. Sesi 3–5 menit jauh lebih aman dari risiko salah posisi garis dan tetap realistis untuk dihitung ulang manual dari video `raw`.
@@ -20,8 +25,8 @@ Total waktu di line yang disarankan sekitar **15–20 menit**:
 
 ## 2. Persiapan Sebelum Berangkat (Di Meja)
 
-### A. Smoke Test 100 Frame
-Pastikan kedua skrip `.ps1`, perekaman `annotated` + `raw`, dan kamera USB berjalan lancar:
+### A. Cek Konfigurasi & Smoke Test 100 Frame
+Pastikan `vision_config.json` sudah memuat `label_ratio` (baseline `0.5`) dan `label_tail` (baseline `0`), lalu jalankan smoke test:
 
 ```powershell
 cd D:\Kerja\Kameravision
@@ -29,7 +34,7 @@ cd D:\Kerja\Kameravision
 ```
 
 Pastikan:
-- [ ] Konsol mencetak `[info] sumber 0 | kamera backend=MSMF | 640x480`
+- [ ] Konsol mencetak `[info] sumber 0 | kamera backend=MSMF | 640x480` (dan memuat `vision_config.json`)
 - [ ] Konsol mencetak `[info] MQTT nonaktif (broker kosong)`
 - [ ] Tampilan video adalah **USB Web Camera** (bukan kamera laptop)
 - [ ] Di folder `outputs\smoke_test\run_...\`, terdapat 2 file video (`annotated` dan `raw`), ukuran > 0 KB, dan bisa diputar di VLC
@@ -87,6 +92,7 @@ Tanggal / Jam      :
 Folder Sesi        : outputs\trial_line_1\run_...
 Posisi Garis       : 0.6,0,0.6,1 (atau ubahan: ..........)
 Arah               : out (atau in)
+Ratio / Tail Aktif : label_ratio=0.5 | label_tail=0
 FPS / Latensi rata2: ...... FPS / ...... ms
 
 Hitungan MANUAL    -> Total: ___ | GOOD: ___ | NOTGOOD: ___
@@ -94,7 +100,8 @@ Hitungan PROGRAM   -> Total: ___ | GOOD: ___ | NOTGOOD: ___
 
 Catatan kejadian aneh (tulis perkiraan detik/menit):
 - Botol hilang / dobel :
-- Botol berlabel jadi NG:
+- Botol berlabel jadi NG (cek rasio % di log):
+- Defect / stiker kecil lolos jadi GOOD:
 - Tangan / benda asing terhitung:
 - Kondisi lampu / silau :
 ```
@@ -109,7 +116,7 @@ Catatan kejadian aneh (tulis perkiraan detik/menit):
 | **FPS anjlok (< 12 FPS)** | Pastikan charger terpasang & mode daya *Best Performance*. Gunakan `-NoShow -MaxFrames 3600` untuk menghilangkan beban render jendela, atau tambahkan `-NoCamTuning`. |
 | **Botol lewat garis tapi `TOTAL` tetap 0** | Arah gerak botol berlawanan dengan `direction=out`. Jalankan ulang dengan `-Direction in` (atau `-Direction any` sementara untuk memastikan deteksi). |
 | **Tangan / benda sekitar terhitung `NOTGOOD`** | Geser posisi garis dengan `-PickLine` menjauh dari jalur tangan operator dan miringkan sedikit sudut kamera agar fokus ke botol di konveyor. |
-| **Botol berlabel terbaca `NOTGOOD`** | Umumnya akibat silau lampu pada plastik label atau *motion blur*. Geser sedikit sudut kamera agar pantulan berkurang. Tetap rekam `-SaveRaw` untuk bahan evaluasi. |
+| **Botol berlabel terbaca `NOTGOOD`** | Cek rasio frame di log `[verdict]`. Jika akibat silau/blur/cutoff di tepi, perbaiki sudut/cahaya dulu; bila tetap mepet di ~40–49%, evaluasi penurunan bertahap `label_ratio` (misal `0.5` → `0.4`) saat replay. |
 | **Satu botol terhitung dobel / melompat** | Rekam sesi singkat 30–60 detik tambahan dengan `-Diag` (log `born`/`count`/`stale-drop`) dan geser garis menjauh dari tiang hitam/bayangan. |
 | **Gagal membuka kamera** | Tutup aplikasi lain (Camera, browser, Zoom). Cabut-pasang kabel USB ke port yang sama, lalu jalankan ulang dengan `-CamBackend msmf -Source 0`. |
 
@@ -118,12 +125,12 @@ Catatan kejadian aneh (tulis perkiraan detik/menit):
 ## 6. Setelah Pulang dari Line
 
 1. Ambil folder sesi `outputs\trial_line_1\run_...\`, pastikan berisi:
-   - `summary.txt`
-   - `events.csv`
-   - `notgood_snapshots\`
-   - video `annotated` dan `raw`
-2. Untuk menguji ulang parameter tanpa kembali ke line, putar ulang video `raw`:
+  - `summary.txt`
+  - `events.csv`
+  - `notgood_snapshots\` (verifikasi setiap foto untuk memisahkan true reject vs false reject)
+  - video `annotated` dan `raw`
+2. Untuk menguji ulang parameter (`--label-ratio` / `--label-tail`) tanpa kembali ke line, putar ulang video `raw`:
    ```powershell
    .\run_video_test.ps1 -Source "outputs\trial_line_1\run_...\raw.mp4" -NoMqtt -Save -NoShow
    ```
-3. Catat selisih antara hitungan manual dan `summary.txt` untuk menentukan apakah perlu penyesuaian `--roi` / filter ukuran kotak (`--min-box-h`, `--max-box-w`, `--max-box-h`) atau penambahan *negative/background images* pada training berikutnya.
+3. Catat selisih antara hitungan manual dan `summary.txt` untuk menentukan apakah perlu penyesuaian `label_ratio` / `label_tail`, `--roi` / filter ukuran kotak (`--min-box-h`, `--max-box-w`, `--max-box-h`), atau penambahan *hard negative / partial occlusion* pada Dataset v2.

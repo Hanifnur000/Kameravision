@@ -1,17 +1,19 @@
 {
-  "source": "botol360p24fps.mp4",
-  "model": "best2_openvino_model",
+  "source": "Sequence 01.mp4",
+  "model": "models\\yolo26n_seg_v1_fp16_openvino_model",
   "device": "AUTO",
   "line": "0.6,0,0.6,1",
   "direction": "out",
   "verdict_delay": 3,
-  "cam_backend": "auto",
+  "label_ratio": 0.5,
+  "label_tail": 0,
   "mqtt_broker": "localhost",
   "mqtt_port": 1883,
   "mqtt_topic": "vision/botol/count",
   "device_id": "cam_01",
+  "cam_backend": "msmf",
   "show_window": true,
-  "save_video": false,
+  "save_video": true,
   "save_raw": false,
   "stream_port": 8081
 }

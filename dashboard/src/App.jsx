@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import Header from './components/Header'
 import HmiControl from './components/HmiControl'
 import KpiCards from './components/KpiCards'
@@ -24,6 +24,9 @@ import {
 import { formatNumber } from './lib/format'
 
 const LOG_LIMIT = 200
+
+// Poll lambat sebagai jaring pengaman saat SSE sehat; polling cepat 5s tetap saat SSE mati.
+const SAFE_POLL_MS = 30000
 
 export default function App() {
   const [summary, setSummary] = useState(null)
@@ -172,12 +175,13 @@ export default function App() {
     [showToast],
   )
 
-  // Polling ringan status proses Edge AI; konfigurasi disinkronkan sekali saat API hidup.
+  // Polling status proses Edge AI; konfigurasi disinkronkan sekali saat API hidup.
+  // Saat SSE sehat, interval diperlambat sebagai jaring pengaman; saat SSE mati tetap 5s.
   useEffect(() => {
     loadSystem()
-    const timer = setInterval(() => loadSystem(), REFRESH_MS)
+    const timer = setInterval(() => loadSystem(), live ? SAFE_POLL_MS : REFRESH_MS)
     return () => clearInterval(timer)
-  }, [loadSystem])
+  }, [loadSystem, live])
 
   // Saat berpindah ke HMI, pastikan status/log terbaru langsung terlihat.
   useEffect(() => {
@@ -211,11 +215,12 @@ export default function App() {
   }, [load])
 
   // Muat data saat filter berubah + polling berkala sebagai fallback SSE.
+  // Saat SSE sehat, interval diperlambat; saat SSE mati tetap 5s.
   useEffect(() => {
     load()
-    const timer = setInterval(() => load(), REFRESH_MS)
+    const timer = setInterval(() => load(), live ? SAFE_POLL_MS : REFRESH_MS)
     return () => clearInterval(timer)
-  }, [load])
+  }, [load, live])
 
   // Langganan SSE: setiap payload MQTT baru langsung memicu refresh ringkasan.
   useEffect(() => {

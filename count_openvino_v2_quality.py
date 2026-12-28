@@ -133,6 +133,8 @@ DEFAULT_CONFIG = {
     "gate_max_factor": 2.0,
     "diag": False,
     "cam_backend": "auto",
+    "label_ratio": 0.0,
+    "label_tail": 0,
 }
 
 
@@ -710,15 +712,39 @@ def quality_verdict(votes, ng_set, ng_weight=1.0):
     return "notgood" if ng > ok else "good"
 
 
-def label_verdict(hist, min_ratio=0.0, min_frames=2):
+def label_verdict(hist, min_ratio=0.0, min_frames=2, tail=0):
     """Mode A: GOOD bila label terlihat di >= min_frames frame (dan >= min_ratio bila > 0) pada
     jendela riwayat track. Berbasis JUMLAH frame agar botol yang labelnya baru terlihat setelah
     masuk penuh ke layar (awalnya terpotong/terhalang) tidak salah dinilai NOTGOOD.
+    tail > 0: hanya N frame terakhir jendela (paling dekat dengan garis hitung) yang dinilai,
+    sehingga label yang berkedip/hilang tepat sebelum garis tidak lolos sebagai GOOD.
     None bila belum ada data."""
+    verdict, _ = label_verdict_detail(hist, min_ratio, min_frames, tail)
+    return verdict
+
+
+def label_verdict_detail(hist, min_ratio=0.0, min_frames=2, tail=0):
+    """Sama seperti label_verdict, tetapi ikut mengembalikan alasan vonis (untuk log)."""
     if not hist:
-        return None
-    seen = sum(hist)
-    return "good" if seen >= min_frames and seen / len(hist) >= min_ratio else "notgood"
+        return None, "belum ada riwayat label"
+    h = list(hist)
+    if tail and tail > 0:
+        h = h[-tail:]
+    if not h:
+        return None, "jendela label kosong"
+    seen = sum(h)
+    n = len(h)
+    ratio = seen / n
+    ok_frames = seen >= min_frames
+    ok_ratio = ratio >= min_ratio if min_ratio > 0 else True
+    verdict = "good" if (ok_frames and ok_ratio) else "notgood"
+    reason = (
+        f"label {seen}/{n} frame (rasio {ratio:.0%})"
+        + (f" tail={tail}" if tail > 0 else "")
+        + f" | butuh >= {min_frames} frame"
+        + (f" & rasio >= {min_ratio:.0%}" if min_ratio > 0 else "")
+    )
+    return verdict, reason
 
 
 def resolve_cls(spec, names):
@@ -1375,8 +1401,9 @@ def parse_args(argv=None):
     ap.add_argument(
         "--label-ratio",
         type=float,
-        default=0.0,
-        help="[mode label] (opsional) minimal porsi frame berlabel; 0 = tidak dipakai",
+        default=float(cfg.get("label_ratio", 0.0) or 0.0),
+        help="[mode label] (opsional) minimal porsi frame berlabel; 0 = tidak dipakai "
+        "(default dari vision_config.json; 0 = nonaktif)",
     )
     ap.add_argument(
         "--label-margin",
@@ -1396,6 +1423,14 @@ def parse_args(argv=None):
         type=int,
         default=30,
         help="[mode label] jumlah frame terakhir yang dinilai",
+    )
+    ap.add_argument(
+        "--label-tail",
+        type=int,
+        default=int(cfg.get("label_tail", 0) or 0),
+        help="[mode label] hanya N frame terakhir jendela (paling dekat garis) yang "
+        "dinilai untuk vonis; 0 = seluruh jendela. Berguna bila label berkedip/hilang "
+        "tepat sebelum garis hitung",
     )
     ap.add_argument(
         "--label-conf",
@@ -1487,10 +1522,16 @@ def main():
             )
         bottle_cls = resolve_cls(args.bottle_class, det.names)
         label_cls = resolve_cls(args.label_class, det.names)
+        tail_txt = (
+            f" | hanya {args.label_tail} frame terakhir"
+            if args.label_tail > 0
+            else ""
+        )
         print(
             f"[info] mode LABEL | botol=id {bottle_cls} | label=id {label_cls} | "
             f"GOOD bila label terlihat >= {args.label_min_frames} frame dalam {args.label_window} frame terakhir"
             f"{f' (rasio >= {args.label_ratio:.0%})' if args.label_ratio > 0 else ''}"
+            f"{tail_txt}"
         )
     elif ng_set:
         print(
@@ -1500,8 +1541,18 @@ def main():
 
     def track_verdict(t):
         if label_mode:
-            return label_verdict(t.get("lblh"), args.label_ratio, args.label_min_frames)
+            return label_verdict(
+                t.get("lblh"), args.label_ratio, args.label_min_frames, args.label_tail
+            )
         return quality_verdict(t["votes"], ng_set, args.ng_weight)
+
+    def track_verdict_detail(t):
+        """(verdict, alasan) bila mode label; selain itu (verdict, '')."""
+        if label_mode:
+            return label_verdict_detail(
+                t.get("lblh"), args.label_ratio, args.label_min_frames, args.label_tail
+            )
+        return quality_verdict(t["votes"], ng_set, args.ng_weight), ""
 
     # ---- sumber
     is_usb = args.source.isdigit()
@@ -1815,6 +1866,12 @@ def main():
         verdict = track_verdict(t) if quality_on else None
         if verdict:
             qc[verdict] += 1
+            if label_mode:
+                _, reason = track_verdict_detail(t)
+                print(
+                    f"[verdict] id={ev['tid']} arah={ev['direction']} -> {verdict.upper()} "
+                    f"({reason})"
+                )
         ev_log.writerow(
             [
                 base["wall"],

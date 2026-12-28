@@ -122,7 +122,7 @@ export default function HmiControl({
 
                 <Field
                   label="Sumber Video / Kamera"
-                  hint='Gunakan "0" untuk kamera USB live, atau path file video / URL RTSP.'
+                  hint='Pilih preset atau input manual path file video, indeks kamera (0, 1, 2, …), atau URL RTSP.'
                   wide
                 >
                   <div className="hmi-input-row">
@@ -131,7 +131,7 @@ export default function HmiControl({
                       className="input hmi-input"
                       value={cfg.source ?? ''}
                       onChange={(event) => update('source', event.target.value)}
-                      placeholder="botol360p24fps.mp4 atau 0"
+                      placeholder="botol360p24fps.mp4, 0, 1, atau rtsp://…"
                       spellCheck="false"
                     />
                     <div className="hmi-presets">
@@ -140,17 +140,47 @@ export default function HmiControl({
                         className="btn btn-secondary btn-sm hmi-preset"
                         onClick={() => update('source', 'botol360p24fps.mp4')}
                       >
-                        Video demo
+                        File Video
                       </button>
                       <button
                         type="button"
                         className="btn btn-secondary btn-sm hmi-preset"
                         onClick={() => update('source', '0')}
                       >
-                        Kamera live
+                        Kamera 0 (default)
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm hmi-preset"
+                        onClick={() => update('source', '1')}
+                      >
+                        Webcam USB (Kamera 1)
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm hmi-preset"
+                        onClick={() => update('source', '2')}
+                      >
+                        Kamera 2
                       </button>
                     </div>
                   </div>
+                </Field>
+
+                <Field
+                  label="Backend Kamera"
+                  hint="msmf disarankan untuk webcam USB di Windows; auto mencoba MSMF → ANY → DSHOW."
+                >
+                  <select
+                    className="select hmi-input"
+                    value={cfg.cam_backend ?? 'msmf'}
+                    onChange={(event) => update('cam_backend', event.target.value)}
+                  >
+                    <option value="msmf">msmf</option>
+                    <option value="auto">auto</option>
+                    <option value="dshow">dshow</option>
+                    <option value="any">any</option>
+                  </select>
                 </Field>
 
                 <Field label="Model OpenVINO" hint="Folder model atau file .xml">
@@ -214,6 +244,37 @@ export default function HmiControl({
                       </option>
                     ))}
                   </select>
+                </Field>
+
+                <Field
+                  label="Label Ratio (guard)"
+                  hint="Rasio minimal frame berlabel agar GOOD (0–1). 0 = nonaktif (perilaku lama)."
+                >
+                  <input
+                    type="number"
+                    min="0"
+                    max="1"
+                    step="0.05"
+                    className="input hmi-input"
+                    value={cfg.label_ratio ?? ''}
+                    onChange={(event) => update('label_ratio', event.target.value)}
+                    placeholder="0"
+                  />
+                </Field>
+
+                <Field
+                  label="Label Tail"
+                  hint="Hanya N frame terakhir (dekat garis) yang dinilai. 0 = seluruh jendela."
+                >
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    className="input hmi-input"
+                    value={cfg.label_tail ?? ''}
+                    onChange={(event) => update('label_tail', event.target.value)}
+                    placeholder="0"
+                  />
                 </Field>
 
                 <span className="hmi-section-title">MQTT &amp; Identitas Perangkat</span>

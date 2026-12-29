@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import { formatDecimal, formatNumber, formatPercent } from '../lib/format'
 
 function MetricCell({ label, value, unit, children }) {
@@ -13,7 +14,7 @@ function MetricCell({ label, value, unit, children }) {
   )
 }
 
-export default function KpiCards({ totals }) {
+function KpiCards({ totals }) {
   const good = typeof totals?.good_count === 'number' ? totals.good_count : null
   const notGood = typeof totals?.notgood_count === 'number' ? totals.notgood_count : null
   const qualityBase = (good ?? 0) + (notGood ?? 0)
@@ -75,3 +76,5 @@ export default function KpiCards({ totals }) {
     </section>
   )
 }
+
+export default memo(KpiCards)

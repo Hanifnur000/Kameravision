@@ -56,7 +56,7 @@ flowchart LR
     subgraph EDGE["Laptop Edge Vision"]
         CAM["Kamera USB / video / stream<br/>--source"]
         VIS["count_openvino_v2_quality.py<br/>OpenVINO + Tracker + LineCounter"]
-        SNAP["outputs/run_YYYYmmdd_HHMMSS/<br/>events.csv, summary.txt, state.json<br/>annotated.mp4, notgood_snapshots/"]
+        SNAP["outputs/run_YYYYmmdd_HHMMSS/<br/>events.csv, summary.txt, state.json<br/>annotated.mp4, raw.mp4 (--save-raw)<br/>notgood_snapshots/"]
         CAM --> VIS
         VIS -->|"simpan sesi & bukti NOTGOOD"| SNAP
     end
@@ -108,8 +108,8 @@ sequenceDiagram
 
 | Tahap | Implementasi aktual |
 | --- | --- |
-| **Akuisisi** | `--source 0` membuka kamera USB (di Windows memakai backend `CAP_DSHOW`). Path file dibuka dengan `cv2.VideoCapture(path)`. URL `http://`, `https://`, `rtsp://`, `rtmp://`, `udp://` dibuka dengan `CAP_FFMPEG`. Untuk sumber live, `LiveReader` membaca di thread terpisah dan selalu menyimpan frame terbaru. |
-| **Inferensi** | `AsyncDetector` memakai `ov.AsyncInferQueue` dengan jumlah job default 2. Model `best2_openvino_model` berukuran input `1x3x640x640`. Jika model punya lebih dari satu output (model segmentasi), cabang mask dipangkas dan hanya output deteksi yang dipakai. |
+| **Akuisisi** | `--source 0` membuka kamera USB. Backend diatur `--cam-backend`/`cam_backend`: `auto` (default) mencoba `MSMF` → `ANY` → `DSHOW` di Windows, dan `ANY` di non-Windows; nilai lain `msmf`, `dshow`, atau `any`. Di Windows, sebelum `cv2` diimpor, skrip men-set `OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS=0` agar MSMF tidak lambat/hang saat membuka webcam. Path file dibuka dengan `cv2.VideoCapture(path)`. URL `http://`, `https://`, `rtsp://`, `rtmp://`, `udp://` dibuka dengan `CAP_FFMPEG`. Untuk sumber live, `LiveReader` membaca di thread terpisah dan selalu menyimpan frame terbaru. |
+| **Inferensi** | `AsyncDetector` memakai `ov.AsyncInferQueue` dengan jumlah job default 2. Model contoh di repo adalah `best2_openvino_model` (input `1x3x640x640`), sedangkan default `-Model` kedua skrip `.ps1` adalah `models\yolo26n_seg_v1_fp16_openvino_model`. Jika model punya lebih dari satu output (model segmentasi), cabang mask dipangkas dan hanya output deteksi yang dipakai. |
 | **Tracking** | `Tracker` bergaya ByteTrack dua tahap: deteksi confidence tinggi (`--conf`, default `0.35`) untuk asosiasi utama, lalu deteksi confidence rendah (`--conf-low`, default `0.15`) untuk menyelamatkan track yang terhalang. |
 | **Counting** | `LineCounter` menghitung perpindahan sisi garis dengan hysteresis (`--hyst`, default 10 px), minimal hits (`--min-hits`, default 3), filter arah (`--direction`), dan opsi `--one-way`. |
 | **Kualitas** | Mode label (`--bottle-class` + `--label-class`) memeriksa keberadaan label di dalam kotak botol. Mode kelas (`--ng-classes` / `--ng-names`) memakai suara confidence kelas. Tanpa opsi kualitas, vonis tidak dihitung dan payload memakai `verdict: "UNKNOWN"`. |
@@ -170,12 +170,21 @@ sequenceDiagram
 
 - Folder sesi otomatis: `outputs/run_YYYYmmdd_HHMMSS/`.
 - Artefak sesi: `events.csv`, `summary.txt`, `state.json`, `annotated.mp4` (jika
-  `--save`), `snap_XXX.jpg` (hotkey `s`), dan `notgood_snapshots/`.
+  `--save`), `raw.mp4` (jika `--save-raw`), `snap_XXX.jpg` (hotkey `s`), dan
+  `notgood_snapshots/`.
 - HUD menampilkan total, in/out, FPS, latensi, GOOD, dan NOTGOOD.
 - Hotkey saat `--show`: `q` atau `Esc` berhenti, `s` menyimpan snapshot frame.
 - Pemilih garis interaktif dengan `--pick-line`.
 - MQTT non-blocking dengan auto-reconnect, antrean payload maksimum 200, dan
   opsi mencetak payload ke konsol.
+- Live preview HTTP MJPEG opsional melalui `--stream-port` (default dari
+  `vision_config.json`, `8081`; `0` = nonaktif) di `/video_feed`.
+- Diagnostik track/line ke konsol dengan `--diag`.
+- `ArgumentParser` untuk pembacaan awal `--config` maupun parser utama memakai
+  `allow_abbrev=False`. Sebelumnya `--conf` (flag lengkap) terbentur sebagai
+  awalan `--config` pada parser awal, sehingga nilainya sempat dibaca sebagai
+  path config; dengan opsi ini singkatan tidak diterima dan `--conf` tetap
+  diparse sebagai flag `--conf`.
 - Konfigurasi operasional default dibaca dari `vision_config.json`; argumen CLI
   menimpa nilai konfigurasi.
 
@@ -187,6 +196,7 @@ sequenceDiagram
 | `summary.txt` | Ringkasan durasi, sumber, model, device, garis, FPS, latensi, total, kualitas, bukti NG, dan hitungan per menit. |
 | `state.json` | Snapshot status: `total`, `in_count`, `out_count`, `good`, `notgood`, `rate_per_min`, `frames`, `updated`, `mqtt_connected`, `final`. Ditulis setiap 5 detik dan saat sesi berakhir. |
 | `annotated.mp4` | Video beranotasi, hanya bila `--save`. |
+| `raw.mp4` | Video frame asli sebelum anotasi/HUD, hanya bila `--save-raw`. |
 | `snap_XXX.jpg` | Snapshot manual dari hotkey `s`, hanya bila `--show` dan tombol ditekan. |
 | `notgood_snapshots/` | Bukti JPEG botol NOTGOOD, bila mode kualitas aktif dan snapshot tidak dinonaktifkan. |
 
@@ -263,6 +273,8 @@ sequenceDiagram
   tetapi SSE belum aktif), `Offline`.
 - Tombol **Export CSV** dan **Reset** di header; Reset membuka dialog
   konfirmasi sebelum menghapus data.
+- Galeri foto NOTGOOD (`NgGallery.jsx`) untuk snapshot yang dikirim Edge dan
+  disimpan bridge, serta live preview MJPEG (`LivePreview.jsx`) dari stream Edge.
 - **Web HMI Control & Setup (baru):** switch di header antara **Live Monitoring**
   dan **HMI Control & Setup**.
   - Bar kontrol ringkas **START / STOP** beserta lampu status dan PID tetap
@@ -334,6 +346,11 @@ Kameravision/
 │   ├── best2.xml                      # Definisi model (input 1x3x640x640)
 │   ├── best2.bin                      # Bobot model
 │   └── metadata.yaml                  # Metadata Ultralytics: kelas 0=botol, 1=label
+├── models/                            # Model OpenVINO untuk launcher PowerShell
+│   ├── yolo26n_seg_v1_fp16_openvino_model/   # Default -Model kedua skrip .ps1
+│   ├── yolo11s_seg_v1_openvino_model/
+│   └── train_run/
+├── *.mp4                              # Video contoh/uji (mis. Rohman.mp4, botol360p24fps.mp4)
 ├── bridge/                            # Backend MQTT → JSON/PostgreSQL → REST/SSE
 │   ├── bridge.js
 │   ├── package.json
@@ -341,6 +358,7 @@ Kameravision/
 │   ├── .env.example                   # Contoh konfigurasi environment
 │   ├── .env                           # Konfigurasi lokal (ignored, tidak di-commit)
 │   ├── data_log.json                  # Buffer data mode JSON (runtime/generated)
+│   ├── snapshots/                     # Foto NOTGOOD dari payload MQTT (runtime/generated)
 │   ├── session_archives/              # Arsip sesi/shift lama (runtime/generated)
 │   └── node_modules/                  # Dependensi npm (runtime/generated)
 ├── dashboard/                         # Dashboard React + Vite
@@ -357,7 +375,10 @@ Kameravision/
 │   │   │   ├── Header.jsx
 │   │   │   ├── HmiControl.jsx
 │   │   │   ├── KpiCards.jsx
+│   │   │   ├── LivePreview.jsx
 │   │   │   ├── LogTable.jsx
+│   │   │   ├── NgGallery.jsx
+│   │   │   ├── NgGallery.css
 │   │   │   ├── QualityRatio.jsx
 │   │   │   ├── ResetDialog.jsx
 │   │   │   ├── SystemControlBar.jsx
@@ -375,6 +396,7 @@ Kameravision/
 ├── run_video_test.ps1                 # Launcher uji video
 ├── run_live_camera.ps1                # Launcher kamera live
 ├── requirements.txt                   # Dependensi Python
+├── test_gpu.py                        # Skrip uji device OpenVINO (opsional)
 ├── .gitignore
 └── README.md
 ```
@@ -388,6 +410,7 @@ outputs/
     ├── summary.txt
     ├── state.json
     ├── annotated.mp4                  # jika --save
+    ├── raw.mp4                        # jika --save-raw
     ├── snap_001.jpg                   # jika hotkey s ditekan
     └── notgood_snapshots/
         └── ng_0001_id7_20261210_140327_123.jpg
@@ -413,10 +436,12 @@ Contoh topologi dua laptop pada jaringan Wi-Fi/LAN yang sama:
 | `3001` | HTTP + SSE | `bridge/bridge.js` | Browser dashboard |
 | `5173` | HTTP | Vite dev server | Browser operator |
 | `5432` | TCP PostgreSQL | PostgreSQL (opsional) | Bridge bila `USE_DATABASE=true` |
+| `8081` | HTTP MJPEG | Live preview Edge (`--stream-port`) | Browser operator di LAN (opsional) |
 
-IP broker yang dipakai Edge Vision adalah **IP laptop Server**, bukan
-`localhost`, karena Edge Vision berjalan di perangkat lain. Nilai default di
-repo adalah `192.168.232.196`; ganti sesuai jaringan aktual.
+Bila Edge Vision berjalan di laptop terpisah, IP broker yang dipakai adalah
+**IP laptop Server**, bukan `localhost`. Default di dalam kode
+(`DEFAULT_CONFIG`) adalah `192.168.232.196`, sedangkan `vision_config.json` di
+repo saat ini memakai `localhost`; sesuaikan dengan topologi aktual.
 
 Cek IP laptop Server:
 
@@ -450,7 +475,9 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 .\venv\Scripts\Activate.ps1
 ```
 
-Jika `py` tidak tersedia, gunakan `python -m venv venv`.
+Jika `py` tidak tersedia, gunakan `python -m venv venv`. Kedua skrip PowerShell
+memilih `.venv\Scripts\python.exe` lebih dulu, lalu `venv\Scripts\python.exe`,
+lalu `python`; `-Python` dapat dipakai untuk memaksa interpreter tertentu.
 
 #### Langkah 3: Perbarui pip dan instal dependensi
 
@@ -474,6 +501,9 @@ best2_openvino_model/
 └── metadata.yaml
 ```
 
+Selain `best2_openvino_model`, kedua skrip `.ps1` memakai default
+`models\yolo26n_seg_v1_fp16_openvino_model`.
+
 Model yang disertakan adalah **Ultralytics YOLO26n-seg**, task `segment`, input
 `640x640`, dengan nama kelas:
 
@@ -487,7 +517,7 @@ dan `label`. Bila metadata tidak ada, resolusi nama kelas akan gagal.
 
 #### Langkah 5: Sesuaikan `vision_config.json`
 
-Minimal ubah `mqtt_broker` ke IP laptop Server:
+Minimal sesuaikan `mqtt_broker` dan `cam_backend`:
 
 ```json
 {
@@ -496,9 +526,15 @@ Minimal ubah `mqtt_broker` ke IP laptop Server:
   "mqtt_topic": "vision/botol/count",
   "line": "0.6,0,0.6,1",
   "direction": "out",
-  "verdict_delay": 3
+  "verdict_delay": 3,
+  "cam_backend": "auto"
 }
 ```
+
+Catatan: `vision_config.json` di repo memakai `mqtt_broker: "localhost"` (cocok
+bila Edge dan broker satu mesin); untuk Edge di laptop terpisah ganti ke IP
+laptop Server. Nilai `cam_backend` dapat `auto`, `msmf`, `dshow`, atau `any`
+(default kode/repo `auto`; skrip live default `msmf`).
 
 #### Langkah 6: Verifikasi instalasi
 
@@ -685,6 +721,7 @@ docker compose down
 | Browser → Bridge | HTTP/SSE `3001` | `VITE_API_URL` atau default `http://localhost:3001` |
 | Browser → Vite | HTTP `5173` | `npm run dev`, opsi `--host 0.0.0.0` |
 | Bridge → PostgreSQL | TCP `5432` | `DB_HOST`, `DB_PORT`, dan kredensial lain |
+| Browser → Edge preview | HTTP MJPEG `8081` | `vision_config.json` → `stream_port` atau `--stream-port` (`0` = nonaktif) |
 
 Pastikan:
 
@@ -707,12 +744,18 @@ memakai `DEFAULT_CONFIG` di dalam kode. File boleh memakai UTF-8 dengan BOM.
 
 | Key | Tipe | Default kode | Nilai di repo | Fungsi dan pengaruh |
 | --- | --- | ---: | ---: | --- |
-| `mqtt_broker` | string | `192.168.232.196` | `192.168.232.196` | Alamat broker MQTT. String kosong menonaktifkan MQTT. |
+| `mqtt_broker` | string | `192.168.232.196` | `localhost` | Alamat broker MQTT. String kosong menonaktifkan MQTT. |
 | `mqtt_port` | integer | `1883` | `1883` | Port TCP broker MQTT. |
 | `mqtt_topic` | string | `vision/botol/count` | `vision/botol/count` | Topik publikasi payload per botol. Harus cocok dengan wildcard bridge `vision/+/count`. |
 | `line` | string | `0.6,0,0.6,1` | `0.6,0,0.6,1` | Garis hitung `x1,y1,x2,y2`. Bila semua nilai 0–1, dianggap koordinat relatif; jika tidak, dianggap piksel. Default adalah garis vertikal di 60% lebar frame. |
 | `direction` | string | `out` | `out` | Arah yang dihitung: `any`, `in`, atau `out`. Dengan `out`, hanya penyeberangan keluar yang menambah hitungan. |
 | `verdict_delay` | integer | `3` | `3` | Jumlah frame penundaan vonis kualitas setelah botol melewati garis. `0` berarti vonis langsung. |
+| `stream_port` | integer | `8081` | `8081` | Port HTTP MJPEG preview (`0` = nonaktif). |
+| `cam_backend` | string | `auto` | `auto` | Backend kamera USB: `auto`, `msmf`, `dshow`, atau `any`. `auto` di Windows mencoba `MSMF` → `ANY` → `DSHOW`. Nilai tak dikenal memakai `auto` dengan peringatan. |
+| `one_way` | boolean | `false` | tidak ada | Default opsi `--one-way` (konveyor satu arah). |
+| `gate_growth` | number | `0.5` | tidak ada | Default `--gate-growth`: pelebaran gate jarak per frame miss (fraksi `max-dist`). |
+| `gate_max_factor` | number | `2.0` | tidak ada | Default `--gate-max-factor`: batas atas pelebaran gate (kelipatan `max-dist`; `0` = tanpa batas). |
+| `diag` | boolean | `false` | tidak ada | Default `--diag`: cetak diagnostik track/line ke konsol. |
 
 Contoh konfigurasi untuk lini dengan garis horizontal di tengah dan hitung dua
 arah:
@@ -732,15 +775,18 @@ Konfigurasi ini hanya memengaruhi Edge Vision. Bridge membaca topik melalui
 `MQTT_TOPIC`, bukan dari file ini.
 
 Sejak fitur **Web HMI Control**, file yang sama juga menyimpan parameter
-operasional tambahan: `source`, `model`, `device`, `device_id`, `show_window`,
-`save_video`, dan `save_raw`. Key tersebut dipakai bridge saat menjalankan Edge
-AI dari dashboard, lalu diteruskan sebagai argumen CLI ke skrip Python. Skrip
-Python sendiri tetap mengabaikan key yang tidak dikenalnya.
+operasional tambahan: `source` (`botol360p24fps.mp4`), `model`
+(`best2_openvino_model`), `device` (`AUTO`), `device_id` (`cam_01`),
+`show_window` (`true`), `save_video` (`false`), dan `save_raw` (`false`). Key
+tersebut dipakai bridge saat menjalankan Edge AI dari dashboard, lalu
+diteruskan sebagai argumen CLI ke skrip Python. Skrip Python sendiri tidak
+membaca key HMI tersebut dari `DEFAULT_CONFIG`; ia memakai nilai CLI/default
+bawaannya dan mengabaikan key yang tidak dikenalnya.
 
 ### F.2 Argumen `run_video_test.ps1`
 
-Skrip berpindah ke folder root repositori, memilih `venv\Scripts\python.exe`
-bila ada (atau `python`), lalu menjalankan:
+Skrip berpindah ke folder root repositori, memilih `.venv\Scripts\python.exe`
+lalu `venv\Scripts\python.exe` bila ada (fallback `python`), lalu menjalankan:
 
 ```text
 count_openvino_v2_quality.py --model <Model> --source <Source> --device <Device>
@@ -749,16 +795,20 @@ count_openvino_v2_quality.py --model <Model> --source <Source> --device <Device>
 
 | Parameter | Tipe | Default | Fungsi |
 | --- | --- | ---: | --- |
-| `-Model` | string | `best2_openvino_model` | Folder model OpenVINO atau file `.xml`. |
-| `-Source` | string | `konveyor_sample.mp4` | Path file video. File default **tidak disertakan** di repo; sediakan sendiri atau berikan path lain. |
+| `-Model` | string | `models\yolo26n_seg_v1_fp16_openvino_model` | Folder model OpenVINO atau file `.xml`. |
+| `-Source` | string | `Rohman.mp4` | Path file video. File contoh tersedia di repo; berikan path lain bila perlu. |
 | `-Device` | string | `AUTO` | Perangkat OpenVINO: `AUTO`, `GPU`, `CPU`, `NPU`. |
 | `-Line` | string | `0.6,0,0.6,1` (deklarasi skrip), efektif dari config | Garis hitung. Hanya diteruskan ke Python jika parameter benar-benar diberikan; jika tidak, Python memakai `vision_config.json`. |
 | `-Direction` | `any`/`in`/`out` | `out` (deklarasi skrip), efektif dari config | Arah hitung. Hanya diteruskan jika diberikan eksplisit. |
 | `-VerdictDelay` | int | `3` (deklarasi skrip), efektif dari config | Penundaan vonis dalam frame. Hanya diteruskan jika diberikan eksplisit. |
 | `-MaxFrames` | int | `0` | Batas jumlah frame. `0` berarti tanpa batas. Diteruskan sebagai `--max-frames` bila > 0. |
-| `-Python` | string | `""` | Path interpreter Python. Kosong berarti `venv\Scripts\python.exe` bila ada, atau `python` bila tidak. |
+| `-OutDir` | string | `""` | Folder induk sesi; diteruskan sebagai `--out-dir` bila tidak kosong (default Python `outputs`). |
+| `-Python` | string | `""` | Path interpreter Python. Kosong berarti `.venv\Scripts\python.exe`, lalu `venv\Scripts\python.exe`, lalu `python`. |
 | `-Save` | switch | mati | Menyimpan video beranotasi `annotated.mp4`. |
+| `-SaveRaw` | switch | mati | Menyimpan video frame mentah `raw.mp4` (`--save-raw`). |
 | `-NoShow` | switch | mati | Tidak menampilkan jendela preview; secara default skrip menambahkan `--show`. |
+| `-NoMqtt` | switch | mati | Menambahkan `--mqtt-broker=`, `--stream-port 0`, dan `--no-ng-payload` (MQTT dan live preview off). |
+| `-Diag` | switch | mati | Menambahkan `--diag` untuk diagnostik track/line. |
 | `-NoNotgoodSnapshot` | switch | mati | Menonaktifkan snapshot NOTGOOD. |
 | `-MqttPrintPayload` | switch | mati | Mencetak payload JSON ke konsol. |
 
@@ -775,6 +825,7 @@ Contoh:
 .\run_video_test.ps1
 .\run_video_test.ps1 -Source "D:\video\konveyor.mp4" -Save
 .\run_video_test.ps1 -Source "D:\video\konveyor.mp4" -NoShow -MaxFrames 300
+.\run_video_test.ps1 -Source "Rohman.mp4" -NoMqtt -Save -SaveRaw -Diag
 .\run_video_test.ps1 -Line "0.5,0,0.5,1" -Direction any -VerdictDelay 5 -MqttPrintPayload
 ```
 
@@ -783,7 +834,8 @@ Contoh:
 Skrip menjalankan:
 
 ```text
-count_openvino_v2_quality.py --model <Model> --source <Source> --device <Device>
+count_openvino_v2_quality.py --model <Model> --source <Source>
+  --cam-backend <CamBackend> --device <Device>
   --cam-width <Width> --cam-height <Height> --cam-fps <Fps>
   --bottle-class botol --label-class label --one-way [...]
 ```
@@ -791,7 +843,8 @@ count_openvino_v2_quality.py --model <Model> --source <Source> --device <Device>
 | Parameter | Tipe | Default | Fungsi |
 | --- | --- | ---: | --- |
 | `-Source` | string | `0` | Indeks kamera (`0`, `1`, …) atau URL stream. |
-| `-Model` | string | `best2_openvino_model` | Folder model atau file `.xml`. |
+| `-Model` | string | `models\yolo26n_seg_v1_fp16_openvino_model` | Folder model atau file `.xml`. |
+| `-CamBackend` | `auto`/`msmf`/`dshow`/`any` | `msmf` | Backend kamera USB; selalu diteruskan sebagai `--cam-backend`. |
 | `-Device` | string | `AUTO` | Perangkat OpenVINO. |
 | `-Line` | string | `0.6,0,0.6,1` (deklarasi), efektif dari config | Garis hitung; hanya diteruskan jika diberikan eksplisit. |
 | `-Direction` | `any`/`in`/`out` | `out` (deklarasi), efektif dari config | Arah hitung; hanya diteruskan jika eksplisit. |
@@ -800,21 +853,32 @@ count_openvino_v2_quality.py --model <Model> --source <Source> --device <Device>
 | `-Height` | int | `480` | Tinggi kamera USB yang diminta. |
 | `-Fps` | int | `30` | FPS kamera USB yang diminta. |
 | `-MaxFrames` | int | `0` | Batas frame; `0` tanpa batas. |
-| `-Python` | string | `""` | Path interpreter Python. |
-| `-Save` | switch | mati | Simpan video beranotasi. |
+| `-OutDir` | string | `""` | Folder induk sesi; diteruskan sebagai `--out-dir` bila tidak kosong (default Python `outputs`). |
+| `-Python` | string | `""` | Path interpreter Python. Kosong berarti `.venv\Scripts\python.exe`, lalu `venv\Scripts\python.exe`, lalu `python`. |
+| `-Save` | switch | mati | Simpan video beranotasi `annotated.mp4`. |
+| `-SaveRaw` | switch | mati | Simpan video frame mentah `raw.mp4` (`--save-raw`). |
 | `-NoShow` | switch | mati | Jalankan tanpa preview. |
+| `-PickLine` | switch | mati | Pilih garis dengan klik mouse (`--pick-line`). |
+| `-NoMqtt` | switch | mati | Menambahkan `--mqtt-broker=`, `--stream-port 0`, dan `--no-ng-payload` (MQTT dan live preview off). |
+| `-Diag` | switch | mati | Cetak diagnostik track/line (`--diag`). |
+| `-NoCamTuning` | switch | mati | Jangan set buffer/lebar/tinggi/FPS kamera (`--no-cam-tuning`). |
 | `-NoNotgoodSnapshot` | switch | mati | Nonaktifkan snapshot NOTGOOD. |
 | `-MqttPrintPayload` | switch | mati | Cetak payload MQTT ke konsol. |
 
 `-Width`, `-Height`, dan `-Fps` hanya diterapkan untuk sumber USB (bukan URL)
-dan tidak berlaku jika `--no-cam-tuning` dipakai langsung pada Python.
+dan tidak berlaku jika `--no-cam-tuning`/`-NoCamTuning` dipakai.
 Pengaturan `CAP_PROP_BUFFERSIZE=1` juga diterapkan pada sumber live.
+Backend `msmf` (default skrip) memanfaatkan `OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS=0`
+yang di-set otomatis oleh skrip Python di Windows.
 
 Contoh:
 
 ```powershell
 .\run_live_camera.ps1
 .\run_live_camera.ps1 -Source 1
+.\run_live_camera.ps1 -NoMqtt -Save -SaveRaw -OutDir "outputs\trial_line_1"
+.\run_live_camera.ps1 -NoMqtt -PickLine
+.\run_live_camera.ps1 -NoMqtt -Diag -CamBackend dshow
 .\run_live_camera.ps1 -Source 0 -Width 1280 -Height 720 -Fps 30 -Save
 .\run_live_camera.ps1 -Source "rtsp://user:pass@192.168.1.50:554/stream1" -NoShow
 ```
@@ -822,6 +886,10 @@ Contoh:
 ### F.4 Argumen lengkap `count_openvino_v2_quality.py`
 
 Tabel berikut mencakup seluruh argumen yang didefinisikan di `parse_args()`.
+Parser awal (`--config`) dan parser utama memakai `allow_abbrev=False`.
+Sebelumnya `--conf` (flag lengkap) bentrok sebagai awalan `--config` di parser
+awal sehingga nilainya terbaca sebagai path config; kini singkatan tidak
+diterima dan `--conf` tetap diparse sebagai `--conf`, bukan `--config`.
 
 #### Umum dan model
 
@@ -855,6 +923,9 @@ Tabel berikut mencakup seluruh argumen yang didefinisikan di `parse_args()`.
 | `--min-box-h` | `0` | Abaikan box lebih pendek dari nilai ini (piksel). |
 | `--max-box-w` | `0` | Abaikan box lebih lebar dari nilai ini (piksel). |
 | `--max-box-h` | `0` | Abaikan box lebih tinggi dari nilai ini (piksel). |
+| `--gate-growth` | dari config (`0.5`) | Penambahan gate jarak per frame miss (fraksi `max-dist`). |
+| `--gate-max-factor` | dari config (`2.0`) | Batas atas pelebaran gate saat miss (kelipatan `max-dist`; `0` = tanpa batas). |
+| `--diag` | dari config (`false`) | Cetak diagnostik track/line ke konsol. |
 
 #### Garis dan counting
 
@@ -863,7 +934,7 @@ Tabel berikut mencakup seluruh argumen yang didefinisikan di `parse_args()`.
 | `--line` | dari config (`0.6,0,0.6,1`) | Garis `x1,y1,x2,y2` relatif atau piksel. |
 | `--pick-line` | mati | Pilih garis dengan klik dua titik pada frame. |
 | `--direction` | dari config (`out`) | `any`, `in`, atau `out`. |
-| `--one-way` | mati | Lepas ID yang kembali ke sisi awal setelah dihitung. |
+| `--one-way` | dari config (`false`) | Lepas ID yang kembali ke sisi awal setelah dihitung. |
 | `--hyst` | `10.0` | Zona mati di sekitar garis dalam piksel. |
 
 #### Sumber kamera dan output
@@ -874,6 +945,8 @@ Tabel berikut mencakup seluruh argumen yang didefinisikan di `parse_args()`.
 | `--cam-height` | `480` | Tinggi kamera USB yang diminta. |
 | `--cam-fps` | `30` | FPS kamera USB yang diminta. |
 | `--no-cam-tuning` | mati | Jangan set buffer/lebar/tinggi/FPS kamera. |
+| `--cam-backend` | dari config (`auto`) | Backend kamera USB: `auto`, `msmf`, `dshow`, atau `any`. |
+| `--stream-port` | dari config (`8081`) | Port HTTP MJPEG preview (`0` = nonaktif). |
 | `--out-dir` | `outputs` | Folder induk sesi. |
 | `--save` | mati | Simpan video beranotasi `annotated.mp4`. |
 | `--save-raw` | mati | Simpan video frame mentah sebelum anotasi/HUD ke `<folder sesi>/raw.mp4`. |
@@ -926,7 +999,8 @@ program berhenti dengan pesan kesalahan.
 ### F.5 Environment variable bridge (`bridge/.env.example`)
 
 Semua variabel bersifat opsional karena memiliki default di `bridge.js`. File
-`.env` dibaca dari direktori kerja `bridge/`.
+`.env` dibaca dari direktori kerja `bridge/`. `SNAPSHOT_MAX_BYTES` dan
+`SNAPSHOT_KEEP` didukung kode meskipun tidak dicantumkan di `.env.example`.
 
 | Variabel | Default kode | Nilai contoh | Wajib | Fungsi |
 | --- | --- | ---: | --- | --- |
@@ -1121,13 +1195,16 @@ Uji cepat 300 frame tanpa preview:
 
 ```powershell
 .\run_video_test.ps1 -Source "D:\video\konveyor.mp4" -MaxFrames 300 -NoShow
+
+# Uji lokal tanpa MQTT, simpan annotated + raw, dengan diagnostik
+.\run_video_test.ps1 -Source "Rohman.mp4" -NoMqtt -Save -SaveRaw -Diag
 ```
 
 Log yang perlu diperiksa:
 
 ```text
 [info] config: ...\vision_config.json (ditemukan)
-[info] default operasional: line=... direction=out verdict_delay=3 mqtt=192.168.232.196:1883/vision/botol/count
+[info] default operasional: line=... direction=out verdict_delay=3 mqtt=localhost:1883/vision/botol/count stream_port=8081
 [info] device=... | input 640x640 | jobs=2 | hint=LATENCY | preproc-in-model=True
 [mqtt] terhubung, topik 'vision/botol/count'
 ```
@@ -1161,12 +1238,22 @@ Stream RTSP:
 .\run_live_camera.ps1 -Source "rtsp://user:pass@192.168.1.50:554/stream1" -NoShow
 ```
 
+Tanpa MQTT, kalibrasi garis, atau ganti backend kamera:
+
+```powershell
+.\run_live_camera.ps1 -NoMqtt -PickLine
+.\run_live_camera.ps1 -NoMqtt -CamBackend dshow -Diag
+```
+
 Saat berjalan:
 
 - Jendela preview menampilkan HUD dan garis hitung.
 - `q` atau `Esc` menghentikan proses.
 - `s` menyimpan snapshot frame.
 - `Ctrl+C` juga menghentikan proses dan menjalankan finalisasi sesi.
+- Saat merekam `--save`/`--save-raw`, hentikan dengan `q` atau `Esc` agar file
+  `.mp4` ditutup rapi; penghentian paksa (mis. `taskkill /T /F` dari STOP HMI
+  atau menutup jendela paksa) berisiko merusak `.mp4`.
 
 ### G.6 Verifikasi end-to-end
 
@@ -1210,6 +1297,10 @@ Bridge dan dashboard harus berjalan di mesin yang sama dengan instalasi Python
 
 Catatan:
 
+- Saat merekam `--save`/`--save-raw`, utamakan menghentikan proses dengan `q`
+  atau `Esc` di jendela preview. STOP HMI memakai `taskkill /T /F` di Windows
+  (penghentian paksa) sehingga berisiko merusak `.mp4`; hal yang sama berlaku
+  saat menutup jendela secara paksa.
 - Di Linux/headless, matikan **Tampilkan Jendela Deteksi** agar tidak mencoba
   membuka GUI.
 - Perubahan konfigurasi hanya memengaruhi proses berikutnya; konfigurasi dibaca
@@ -1228,7 +1319,7 @@ Catatan:
 
 | Item | Nilai aktual |
 | --- | --- |
-| Broker | Ditentukan `mqtt_broker` (default `192.168.232.196`) |
+| Broker | Ditentukan `mqtt_broker` (default kode `192.168.232.196`; `vision_config.json` repo `localhost`) |
 | Port | `1883` |
 | Topik publish Edge | `vision/botol/count` |
 | Topik subscribe Bridge | `vision/+/count` (default) |
@@ -1652,6 +1743,9 @@ Event yang tersedia:
 | `status` | `{ mqtt_connected }` | Saat koneksi MQTT terbentuk atau tertutup. |
 | `reset` | `{ cleared, scope, server_time }` | Setelah reset data berhasil. |
 | `session_change` | `{ session_id, server_time }` | Setelah sesi/shift baru dimulai lewat `POST /api/session/start`. |
+| `system_status` | `{ status, pid, code?, signal?, error? }` | Saat proses Edge AI yang dijalankan bridge mulai RUNNING atau berhenti. |
+| `system_log` | `{ line, server_time }` | Untuk setiap baris stdout/stderr proses Edge AI. |
+| `system_config` | `{ config, server_time }` | Setelah `POST /api/system/config` menyimpan `vision_config.json`. |
 
 Heartbeat berupa komentar SSE setiap 20 detik:
 
@@ -1943,8 +2037,16 @@ Ubah profil jaringan menjadi Private atau buat rule untuk profil yang sesuai.
    .\run_live_camera.ps1 -Source "rtsp://user:pass@192.168.1.50:554/stream1" -NoShow
    ```
 
-6. Jika kamera hanya terbuka dengan backend lain, gunakan Python langsung untuk
-   menguji `--source` dengan URL atau indeks yang sesuai. Aplikasi tidak
+6. Jika kamera hanya terbuka dengan backend lain, pilih backend secara eksplisit:
+
+   ```powershell
+   .\run_live_camera.ps1 -CamBackend dshow
+   .\run_live_camera.ps1 -CamBackend auto
+   ```
+
+   Di Windows, skrip Python mengatur `OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS=0`
+   sebelum `cv2` diimpor. Backend juga dapat diatur lewat key `cam_backend` di
+   `vision_config.json` atau `--cam-backend` pada Python. Aplikasi tidak
    menyediakan fitur enumerasi kamera otomatis.
 
 ### I.4 Koneksi MQTT terputus atau data tidak masuk

@@ -1,12 +1,16 @@
-# Jalankan deteksi dari kamera live dengan parameter lini konveyor.
-# Contoh:
-#   .\run_live_camera.ps1
-#   .\run_live_camera.ps1 -Source 1
-#   .\run_live_camera.ps1 -Width 1280 -Height 720 -Save
+# Jalankan deteksi dari kamera live (USB Web Camera) untuk trial/produksi.
+# Contoh trial lengkap (rekam annotated + raw, tanpa MQTT):
+#   .\run_live_camera.ps1 -NoMqtt -Save -SaveRaw -OutDir "outputs\trial_line_1"
+# Kalibrasi posisi garis:
+#   .\run_live_camera.ps1 -NoMqtt -PickLine
+# Mode tanpa jendela (lebih ringan FPS, pakai batas frame):
+#   .\run_live_camera.ps1 -NoMqtt -Save -SaveRaw -NoShow -MaxFrames 3600 -OutDir "outputs\trial_noshow"
 [CmdletBinding()]
 param(
     [string]$Source = "0",
-    [string]$Model = "best2_openvino_model",
+    [string]$Model = "models\yolo26n_seg_v1_fp16_openvino_model",
+    [ValidateSet("auto", "msmf", "dshow", "any")]
+    [string]$CamBackend = "msmf",
     [string]$Device = "AUTO",
     [string]$Line = "0.6,0,0.6,1",
     [ValidateSet("any", "in", "out")]
@@ -16,9 +20,15 @@ param(
     [int]$Height = 480,
     [int]$Fps = 30,
     [int]$MaxFrames = 0,
+    [string]$OutDir = "",
     [string]$Python = "",
     [switch]$Save,
+    [switch]$SaveRaw,
     [switch]$NoShow,
+    [switch]$PickLine,
+    [switch]$NoMqtt,
+    [switch]$Diag,
+    [switch]$NoCamTuning,
     [switch]$NoNotgoodSnapshot,
     [switch]$MqttPrintPayload
 )
@@ -28,14 +38,19 @@ $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Push-Location $root
 try {
     if ([string]::IsNullOrWhiteSpace($Python)) {
-        $venvPython = Join-Path $root "venv\Scripts\python.exe"
-        $Python = if (Test-Path $venvPython) { $venvPython } else { "python" }
+        $candidates = @(
+            (Join-Path $root ".venv\Scripts\python.exe"),
+            (Join-Path $root "venv\Scripts\python.exe")
+        )
+        $found = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+        $Python = if ($found) { $found } else { "python" }
     }
 
     $cliArgs = @(
         "count_openvino_v2_quality.py",
         "--model", $Model,
         "--source", $Source,
+        "--cam-backend", $CamBackend,
         "--device", $Device,
         "--cam-width", "$Width",
         "--cam-height", "$Height",
@@ -48,8 +63,14 @@ try {
     if ($PSBoundParameters.ContainsKey("Line")) { $cliArgs += @("--line", $Line) }
     if ($PSBoundParameters.ContainsKey("Direction")) { $cliArgs += @("--direction", $Direction) }
     if ($PSBoundParameters.ContainsKey("VerdictDelay")) { $cliArgs += @("--verdict-delay", "$VerdictDelay") }
+    if (-not [string]::IsNullOrWhiteSpace($OutDir)) { $cliArgs += @("--out-dir", $OutDir) }
     if (-not $NoShow) { $cliArgs += "--show" }
     if ($Save) { $cliArgs += "--save" }
+    if ($SaveRaw) { $cliArgs += "--save-raw" }
+    if ($PickLine) { $cliArgs += "--pick-line" }
+    if ($Diag) { $cliArgs += "--diag" }
+    if ($NoCamTuning) { $cliArgs += "--no-cam-tuning" }
+    if ($NoMqtt) { $cliArgs += @("--mqtt-broker=", "--stream-port", "0", "--no-ng-payload") }
     if ($NoNotgoodSnapshot) { $cliArgs += "--no-notgood-snapshot" }
     if ($MqttPrintPayload) { $cliArgs += "--mqtt-print-payload" }
     if ($MaxFrames -gt 0) { $cliArgs += @("--max-frames", "$MaxFrames") }

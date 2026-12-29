@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { memo, useEffect, useState } from 'react'
 import { fetchNgLogs, snapshotSrc } from '../lib/api'
 import './NgGallery.css'
 
@@ -11,26 +11,32 @@ function formatTime(iso) {
   return date.toLocaleTimeString('id-ID', { hour12: false })
 }
 
-export default function NgGallery({ device = 'auto', refreshKey = 0 }) {
+function NgGallery({ device = 'auto', refreshKey = 0 }) {
   const [items, setItems] = useState([])
   const [selected, setSelected] = useState(null)
   const [broken, setBroken] = useState(() => new Set())
 
   // Muat ulang saat filter perangkat berubah atau jumlah NOTGOOD berubah (refreshKey).
+  // refreshKey dapat berubah cepat (setiap botol NOTGOOD), jadi debounce 1.5s.
   useEffect(() => {
     const controller = new AbortController()
-    fetchNgLogs({ device, limit: FETCH, signal: controller.signal })
-      .then((rows) => {
-        const withPhoto = (Array.isArray(rows) ? rows : [])
-          .filter((row) => row.snapshot_url)
-          .reverse() // terbaru dulu
-          .slice(0, SHOW)
-        setItems(withPhoto)
-      })
-      .catch(() => {
-        // Diamkan: banner koneksi utama sudah menangani kegagalan API.
-      })
-    return () => controller.abort()
+    const timer = setTimeout(() => {
+      fetchNgLogs({ device, limit: FETCH, signal: controller.signal })
+        .then((rows) => {
+          const withPhoto = (Array.isArray(rows) ? rows : [])
+            .filter((row) => row.snapshot_url)
+            .reverse() // terbaru dulu
+            .slice(0, SHOW)
+          setItems(withPhoto)
+        })
+        .catch(() => {
+          // Diamkan: banner koneksi utama sudah menangani kegagalan API.
+        })
+    }, 1500)
+    return () => {
+      clearTimeout(timer)
+      controller.abort()
+    }
   }, [device, refreshKey])
 
   useEffect(() => {
@@ -111,3 +117,5 @@ export default function NgGallery({ device = 'auto', refreshKey = 0 }) {
     </section>
   )
 }
+
+export default memo(NgGallery)

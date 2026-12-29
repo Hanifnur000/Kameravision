@@ -1136,14 +1136,16 @@ const DEFAULT_VISION_CONFIG = {
   mqtt_port: 1883,
   mqtt_topic: "vision/botol/count",
   device_id: "cam_01",
+  cam_backend: "msmf",
   show_window: false,
   save_video: false,
   save_raw: false,
   stream_port: 8081,
+  label_ratio: 0,
+  label_tail: 0,
 };
 
 const VISION_STRING_KEYS = [
-  "source",
   "model",
   "device",
   "line",
@@ -1151,8 +1153,13 @@ const VISION_STRING_KEYS = [
   "mqtt_broker",
   "mqtt_topic",
   "device_id",
+  "cam_backend",
 ];
 const VISION_NUMBER_KEYS = ["mqtt_port", "verdict_delay", "stream_port"];
+// Float (bukan integer) untuk rasio label; label_ratio = 0 artinya guard nonaktif.
+const VISION_FLOAT_KEYS = ["label_ratio"];
+// Integer opsional; label_tail = 0 artinya seluruh jendela dinilai (perilaku lama).
+const VISION_OPTIONAL_INT_KEYS = ["label_tail"];
 const VISION_BOOL_KEYS = ["show_window", "save_video", "save_raw"];
 const VISION_REQUIRED_KEYS = [
   "source",
@@ -1200,6 +1207,19 @@ function normalizeVisionConfig(input, base = DEFAULT_VISION_CONFIG) {
 
   const cfg = { ...DEFAULT_VISION_CONFIG, ...base };
 
+  if (source.source !== undefined) {
+    if (typeof source.source === "number") {
+      if (!Number.isInteger(source.source) || source.source < 0) {
+        return { error: "Parameter 'source' indeks kamera harus bilangan bulat >= 0" };
+      }
+      cfg.source = String(source.source);
+    } else if (typeof source.source === "string") {
+      cfg.source = source.source.trim();
+    } else {
+      return { error: "Parameter 'source' harus berupa teks atau angka indeks kamera" };
+    }
+  }
+
   for (const key of VISION_STRING_KEYS) {
     if (source[key] === undefined) continue;
     if (typeof source[key] !== "string") {
@@ -1223,6 +1243,41 @@ function normalizeVisionConfig(input, base = DEFAULT_VISION_CONFIG) {
     cfg[key] = Math.trunc(value);
   }
 
+  // label_ratio: float 0..1 (0/kosong = guard nonaktif); label_tail: integer >= 0 (0 = off).
+  for (const key of VISION_FLOAT_KEYS) {
+    if (source[key] === undefined) continue;
+    if (typeof source[key] === "boolean") {
+      return { error: `Parameter '${key}' harus berupa angka (0..1)` };
+    }
+    const trimmed = String(source[key]).trim();
+    if (trimmed === "") {
+      cfg[key] = 0; // kosong = nonaktif, kompatibel dengan perilaku lama
+      continue;
+    }
+    const value = Number(trimmed);
+    if (!Number.isFinite(value)) {
+      return { error: `Parameter '${key}' harus berupa angka (0..1)` };
+    }
+    cfg[key] = value;
+  }
+
+  for (const key of VISION_OPTIONAL_INT_KEYS) {
+    if (source[key] === undefined) continue;
+    if (typeof source[key] === "boolean") {
+      return { error: `Parameter '${key}' harus berupa angka bulat >= 0` };
+    }
+    const trimmed = String(source[key]).trim();
+    if (trimmed === "") {
+      cfg[key] = 0; // kosong = nonaktif, kompatibel dengan perilaku lama
+      continue;
+    }
+    const value = Number(trimmed);
+    if (!Number.isFinite(value)) {
+      return { error: `Parameter '${key}' harus berupa angka bulat >= 0` };
+    }
+    cfg[key] = Math.trunc(value);
+  }
+
   for (const key of VISION_BOOL_KEYS) {
     if (source[key] === undefined) continue;
     if (typeof source[key] !== "boolean") {
@@ -1242,6 +1297,12 @@ function normalizeVisionConfig(input, base = DEFAULT_VISION_CONFIG) {
   if (cfg.verdict_delay < 0) {
     return { error: "Parameter 'verdict_delay' tidak boleh negatif" };
   }
+  if (cfg.label_ratio < 0 || cfg.label_ratio > 1) {
+    return { error: "Parameter 'label_ratio' harus di antara 0 dan 1" };
+  }
+  if (cfg.label_tail < 0) {
+    return { error: "Parameter 'label_tail' tidak boleh negatif" };
+  }
 
   cfg.device = String(cfg.device || "AUTO").toUpperCase();
   if (!["AUTO", "CPU", "GPU", "NPU"].includes(cfg.device)) {
@@ -1253,6 +1314,12 @@ function normalizeVisionConfig(input, base = DEFAULT_VISION_CONFIG) {
     return { error: "Parameter 'direction' harus any, in, atau out" };
   }
 
+  cfg.cam_backend = String(cfg.cam_backend || "msmf").toLowerCase();
+  if (!["auto", "msmf", "dshow", "any"].includes(cfg.cam_backend)) {
+    return { error: "Parameter 'cam_backend' harus auto, msmf, dshow, atau any" };
+  }
+
+  cfg.source = String(cfg.source ?? "").trim();
   const lineParts = String(cfg.line || "")
     .split(",")
     .map((part) => Number(part.trim()));
@@ -1332,6 +1399,8 @@ function buildEdgeArgs(cfg) {
     cfg.model,
     "--source",
     cfg.source,
+    "--cam-backend",
+    cfg.cam_backend || "msmf",
     "--device",
     cfg.device,
     "--bottle-class",
@@ -1360,6 +1429,14 @@ function buildEdgeArgs(cfg) {
   if (cfg.show_window) args.push("--show");
   if (cfg.save_video) args.push("--save");
   if (cfg.save_raw) args.push("--save-raw");
+
+  // Guard rasio label (0 = nonaktif) & evaluasi frame dekat garis (0 = seluruh jendela).
+  if (Number(cfg.label_ratio) > 0) {
+    args.push("--label-ratio", String(cfg.label_ratio));
+  }
+  if (Number(cfg.label_tail) > 0) {
+    args.push("--label-tail", String(cfg.label_tail));
+  }
 
   return args;
 }

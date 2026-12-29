@@ -1,3 +1,4 @@
+import { memo, useMemo } from 'react'
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis } from 'recharts'
 import { formatMinute, formatNumber } from '../lib/format'
 
@@ -24,11 +25,15 @@ function TrendTooltip({ active, payload }) {
   )
 }
 
-export default function TrendChart({ trend = [], minutes = 30 }) {
-  const data = trend.map((point) => ({
-    ...point,
-    label: formatMinute(point.minute),
-  }))
+function TrendChart({ trend = [], minutes = 30 }) {
+  const data = useMemo(
+    () =>
+      trend.map((point) => ({
+        ...point,
+        label: formatMinute(point.minute),
+      })),
+    [trend],
+  )
 
   return (
     <section className="panel">
@@ -99,3 +104,5 @@ export default function TrendChart({ trend = [], minutes = 30 }) {
     </section>
   )
 }
+
+export default memo(TrendChart)

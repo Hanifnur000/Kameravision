@@ -118,6 +118,7 @@ Catatan kejadian aneh (tulis perkiraan detik/menit):
 | **Tangan / benda sekitar terhitung `NOTGOOD`** | Geser posisi garis dengan `-PickLine` menjauh dari jalur tangan operator dan miringkan sedikit sudut kamera agar fokus ke botol di konveyor. |
 | **Botol berlabel terbaca `NOTGOOD`** | Cek rasio frame di log `[verdict]`. Jika akibat silau/blur/cutoff di tepi, perbaiki sudut/cahaya dulu; bila tetap mepet di ~40–49%, evaluasi penurunan bertahap `label_ratio` (misal `0.5` → `0.4`) saat replay. |
 | **Satu botol terhitung dobel / melompat** | Rekam sesi singkat 30–60 detik tambahan dengan `-Diag` (log `born`/`count`/`stale-drop`) dan geser garis menjauh dari tiang hitam/bayangan. |
+| **Botol miring ke kiri tidak terhitung** | Replay `raw.mp4` dengan `-Diag`, lalu bandingkan baseline vs `-Preset tilt` (`--conf-low 0.10`, tanpa mengubah `vision_config.json`). Lihat ringkasan funnel: bila posisi botol miring tidak muncul di daftar `raw botol` pada frame terkait, penyebab di deteksi/`conf_min`; bila muncul tetapi `low_unmatched`/`born`/`stale` atau `mulai_sisi-`/`ditolak_arah`/`dilepas` naik, botol lolos deteksi tetapi kalah di tracker/garis. |
 | **Gagal membuka kamera** | Tutup aplikasi lain (Camera, browser, Zoom). Cabut-pasang kabel USB ke port yang sama, lalu jalankan ulang dengan `-CamBackend msmf -Source 0`. |
 
 ---
@@ -133,4 +134,10 @@ Catatan kejadian aneh (tulis perkiraan detik/menit):
    ```powershell
    .\run_video_test.ps1 -Source "outputs\trial_line_1\run_...\raw.mp4" -NoMqtt -Save -NoShow
    ```
+   Untuk membandingkan baseline vs kandidat quick-fix botol miring **tanpa mengubah `vision_config.json`**:
+   ```powershell
+   .\run_video_test.ps1 -Source "outputs\trial_line_1_2\run_...\raw.mp4" -NoMqtt -NoShow -Diag -OutDir "outputs\replay_baseline"
+   .\run_video_test.ps1 -Source "outputs\trial_line_1_2\run_...\raw.mp4" -NoMqtt -NoShow -Diag -Preset tilt -OutDir "outputs\replay_tilt"
+   ```
+   `-Preset tilt` hanya menambahkan `--conf-low 0.10` saat replay. `-Diag` mencetak log `[funnel]` per frame dan ringkasan funnel `Deteksi (>=conf_min) -> Filter/merge -> Tracker -> LineCounter` di `summary.txt`, sehingga jelas apakah botol gagal di deteksi/conf/ROI atau lolos deteksi tetapi ditolak gate/tracker/penghitungan. Daftar `raw botol` sudah melewati `conf_min`; untuk melihat kandidat skor lebih rendah, replay dengan `--conf-low` lebih kecil (mis. `-Preset tilt`).
 3. Catat selisih antara hitungan manual dan `summary.txt` untuk menentukan apakah perlu penyesuaian `label_ratio` / `label_tail`, `--roi` / filter ukuran kotak (`--min-box-h`, `--max-box-w`, `--max-box-h`), atau penambahan *hard negative / partial occlusion* pada Dataset v2.

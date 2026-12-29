@@ -174,22 +174,31 @@ def letterbox(img, new_hw, color=(114, 114, 114)):
 
 
 # ============================================================ filter & merge
-def filter_dets(dets, roi, min_h, max_w, max_h):
-    """Buang deteksi di luar ROI atau dengan ukuran tidak masuk akal."""
+def filter_dets(dets, roi, min_h, max_w, max_h, stats=None):
+    """Buang deteksi di luar ROI atau dengan ukuran tidak masuk akal.
+    stats (opsional): dict dengan list 'roi' dan 'size' untuk diagnostik ringan."""
     if roi is None and not (min_h or max_w or max_h):
         return dets
     out = []
     for d in dets:
         w, h = d[2] - d[0], d[3] - d[1]
         if min_h and h < min_h:
+            if stats is not None:
+                stats.setdefault("size", []).append(("min_h", d))
             continue
         if max_w and w > max_w:
+            if stats is not None:
+                stats.setdefault("size", []).append(("max_w", d))
             continue
         if max_h and h > max_h:
+            if stats is not None:
+                stats.setdefault("size", []).append(("max_h", d))
             continue
         if roi is not None:
             cx, cy = (d[0] + d[2]) / 2, (d[1] + d[3]) / 2
             if not (roi[0] <= cx <= roi[2] and roi[1] <= cy <= roi[3]):
+                if stats is not None:
+                    stats.setdefault("roi", []).append(d)
                 continue
         out.append(d)
     return out
@@ -462,7 +471,19 @@ class Tracker:
         self.debug = debug
         self.tracks, self.next_id = {}, 1
         self.frame_count = 0
-        self.n_born = self.n_stale = 0
+        self.n_born = self.n_stale = self.n_stale_uncounted = 0
+        # diagnostik funnel: deteksi rendah yang tidak punya track pasangan tidak bisa
+        # melahirkan track baru (track baru hanya dari deteksi conf tinggi).
+        self.n_high = self.n_low = self.n_low_unmatched = 0
+        self.last_stats = {
+            "high": 0,
+            "low": 0,
+            "low_unmatched": [],
+            "born": 0,
+            "stale": 0,
+            "stage1": 0,
+            "stage2": 0,
+        }
 
     def _log(self, msg):
         if self.debug:
@@ -538,9 +559,13 @@ class Tracker:
         cents = [self._pt(d) for d in dets]
         high = [i for i, d in enumerate(dets) if d[4] >= self.conf_high]
         low = [i for i, d in enumerate(dets) if d[4] < self.conf_high]
+        self.n_high += len(high)
+        self.n_low += len(low)
         m1, ut, ud = self._match(list(self.tracks), high, dets, cents, 1.0)
-        m2, ut2, _ = self._match(ut, low, dets, cents, 0.7)
+        m2, ut2, ul = self._match(ut, low, dets, cents, 0.7)
+        self.n_low_unmatched += len(ul)
         active = set()
+        stale_n = 0
         for tid, di in m1 + m2:
             t = self.tracks[tid]
             prev_miss = t["miss"]
@@ -555,6 +580,9 @@ class Tracker:
             t["miss"] += 1
             if t["miss"] > self.max_age:
                 self.n_stale += 1
+                if not t["counted"]:
+                    self.n_stale_uncounted += 1
+                stale_n += 1
                 self._log(
                     f"stale-drop id={tid} hits={t['hits']} counted={t['counted']} "
                     f"ref={t.get('ref')} last=({t['pos'][0]:.1f},{t['pos'][1]:.1f})"
@@ -583,6 +611,15 @@ class Tracker:
             )
             active.add(self.next_id)
             self.next_id += 1
+        self.last_stats = {
+            "high": len(high),
+            "low": len(low),
+            "low_unmatched": [dets[i] for i in ul],
+            "born": len(ud),
+            "stale": stale_n,
+            "stage1": len(m1),
+            "stage2": len(m2),
+        }
         return {tid: self.tracks[tid] for tid in active}
 
 
@@ -628,6 +665,7 @@ class LineCounter:
         self.debug = debug
         self.len = max(math.hypot(b[0] - a[0], b[1] - a[1]), 1e-6)
         self.n_in = self.n_out = self.releases = self.rejected = 0
+        self.n_start_pos = self.n_start_neg = 0
         self.frame_count = 0
 
     @property
@@ -652,6 +690,10 @@ class LineCounter:
                         self._log(f"wait-ref id={tid} d={d:.1f} (di dalam hysteresis)")
                     continue
                 t["ref"] = -1 if d < 0 else 1
+                if t["ref"] < 0:
+                    self.n_start_neg += 1
+                else:
+                    self.n_start_pos += 1
                 self._log(
                     f"ref id={tid} side={'kanan' if t['ref'] < 0 else 'kiri'} d={d:.1f}"
                 )
@@ -1304,7 +1346,7 @@ def parse_args(argv=None):
         "--diag",
         action="store_true",
         default=bool(cfg.get("diag", False)),
-        help="cetak diagnostik track/line ke konsol (lahir, stale, ref, reject, release)",
+        help="cetak diagnostik track/line + funnel deteksi (raw -> filter -> tracker -> hitung)",
     )
     ap.add_argument("--min-hits", type=int, default=3)
     ap.add_argument(
@@ -1787,6 +1829,23 @@ def main():
                 raise KeyboardInterrupt
 
     held = []  # vonis yang ditunda (--verdict-delay)
+    diag_stats = dict(
+        raw_bottle=0,
+        raw_label=0,
+        label_kept=0,
+        frames_raw_bottle=0,
+        filter_roi=0,
+        filter_size=0,
+        merged=0,
+        after_filter=0,
+        trk_high=0,
+        trk_low=0,
+        trk_stage1=0,
+        trk_stage2=0,
+        trk_low_unmatched=0,
+        line_rejected=0,
+        line_released=0,
+    )
 
     def save_notgood_snapshot(base, t, frame, want_b64=True):
         """Simpan frame + bounding box + ID botol ke <sesi>/notgood_snapshots/.
@@ -1920,6 +1979,19 @@ def main():
 
     def handle(frame, dets, fno, ts, lat_ms, final=False):
         ft0 = time.perf_counter() if _profile else None
+        diag_on = args.diag
+        raw_b_dets = []
+        raw_l_n = 0
+        if diag_on:
+            if label_mode:
+                raw_b_dets = [d for d in dets if d[5] == bottle_cls]
+                raw_l_n = sum(1 for d in dets if d[5] == label_cls)
+            else:
+                raw_b_dets = list(dets)
+            diag_stats["raw_bottle"] += len(raw_b_dets)
+            diag_stats["raw_label"] += raw_l_n
+            if raw_b_dets:
+                diag_stats["frames_raw_bottle"] += 1
         label_dets = []
         if (
             label_mode
@@ -1927,12 +1999,39 @@ def main():
             label_dets = [
                 d for d in dets if d[5] == label_cls and d[4] >= args.label_conf
             ]
+            if diag_on:
+                diag_stats["label_kept"] += len(label_dets)
             dets = [d for d in dets if d[5] == bottle_cls]
-        dets = filter_dets(dets, roi, args.min_box_h, args.max_box_w, args.max_box_h)
+        fstats = {} if diag_on else None
+        dets = filter_dets(
+            dets,
+            roi,
+            args.min_box_h,
+            args.max_box_w,
+            args.max_box_h,
+            stats=fstats,
+        )
+        roi_drop = len(fstats.get("roi", ())) if diag_on else 0
+        size_drop = len(fstats.get("size", ())) if diag_on else 0
+        if diag_on:
+            diag_stats["filter_roi"] += roi_drop
+            diag_stats["filter_size"] += size_drop
+        before_merge = len(dets)
         dets = merge_x_overlap(dets, args.merge_x, args.merge_ratio, args.merge_gap)
+        merged = before_merge - len(dets) if diag_on else 0
+        if diag_on:
+            diag_stats["merged"] += merged
+            diag_stats["after_filter"] += len(dets)
         if _profile:
             t0 = time.perf_counter()
         active = tracker.update(dets)
+        if diag_on:
+            s = tracker.last_stats
+            diag_stats["trk_high"] += s["high"]
+            diag_stats["trk_low"] += s["low"]
+            diag_stats["trk_stage1"] += s["stage1"]
+            diag_stats["trk_stage2"] += s["stage2"]
+            diag_stats["trk_low_unmatched"] += len(s["low_unmatched"])
         if _profile:
             _profile["tracker_update"].append((time.perf_counter() - t0) * 1000)
         if label_mode:
@@ -1943,7 +2042,42 @@ def main():
                 _profile["assign_labels"].append((time.perf_counter() - t0) * 1000)
         if _profile:
             t0 = time.perf_counter()
-        for ev in counter.update(active):
+        rej0, rel0 = counter.rejected, counter.releases
+        line_events = counter.update(active)
+        if diag_on:
+            rej_d = counter.rejected - rej0
+            rel_d = counter.releases - rel0
+            diag_stats["line_rejected"] += rej_d
+            diag_stats["line_released"] += rel_d
+            if (
+                raw_b_dets
+                or raw_l_n
+                or dets
+                or s["stale"]
+                or s["low_unmatched"]
+                or rej_d
+                or rel_d
+            ):
+                rb_txt = " ".join(
+                    f"({(d[0] + d[2]) / 2:.0f},{(d[1] + d[3]) / 2:.0f},c{d[4]:.2f})"
+                    for d in raw_b_dets[:6]
+                )
+                lu = s["low_unmatched"]
+                lu_txt = " ".join(
+                    f"({(d[0] + d[2]) / 2:.0f},{(d[1] + d[3]) / 2:.0f},c{d[4]:.2f})"
+                    for d in lu[:4]
+                )
+                print(
+                    f"[funnel] f={fno} raw botol={len(raw_b_dets)}"
+                    + (f" [{rb_txt}]" if rb_txt else "")
+                    + f" label={raw_l_n} | filter roi={roi_drop} size={size_drop} merge={merged}"
+                    + f" | det={len(dets)} tracker high={s['high']} low={s['low']}"
+                    + f" match1={s['stage1']} match2={s['stage2']} low_unmatched={len(lu)}"
+                    + (f" [{lu_txt}]" if lu_txt else "")
+                    + f" born={s['born']} stale={s['stale']} | line reject={rej_d}"
+                    + f" release={rel_d} total={counter.total}"
+                )
+        for ev in line_events:
             m = int(ts // 60)
             per_minute[m] = per_minute.get(m, 0) + 1
             rate_times.append(time.time())
@@ -2167,6 +2301,25 @@ def main():
         "--- Per menit ---",
         *[f"  menit ke-{m + 1}: {per_minute.get(m, 0)}" for m in range(n_min)],
     ]
+    if args.diag:
+        lines.extend(
+            [
+                "",
+                "--- Diagnostik funnel (--diag) ---",
+                f"Deteksi (>=cmin): botol={diag_stats['raw_bottle']} "
+                f"(frame={diag_stats['frames_raw_bottle']}) | label={diag_stats['raw_label']} "
+                f"(lolos label-conf={diag_stats['label_kept']}) | conf_min={conf_min:.2f}",
+                f"Filter/merge   : ROI={diag_stats['filter_roi']} ukuran={diag_stats['filter_size']} "
+                f"merge={diag_stats['merged']} | botol lolos={diag_stats['after_filter']}",
+                f"Tracker        : high={diag_stats['trk_high']} low={diag_stats['trk_low']} "
+                f"match1={diag_stats['trk_stage1']} match2={diag_stats['trk_stage2']} "
+                f"low_unmatched={diag_stats['trk_low_unmatched']} | lahir={tracker.n_born} "
+                f"stale={tracker.n_stale} (belum dihitung={tracker.n_stale_uncounted})",
+                f"LineCounter    : dihitung={counter.total} ditolak_arah={counter.rejected} "
+                f"dilepas={counter.releases} mulai_sisi+={counter.n_start_pos} "
+                f"mulai_sisi-={counter.n_start_neg} | min_hits={args.min_hits}",
+            ]
+        )
     (session / "summary.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print("\n".join(lines))
     print(f"\nFolder sesi: {session}")

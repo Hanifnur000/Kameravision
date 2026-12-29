@@ -2,6 +2,10 @@
 # Contoh:
 #   .\run_video_test.ps1 -NoMqtt -Save
 #   .\run_video_test.ps1 -Source "outputs\trial_line_1\run_xxx\raw.mp4" -NoMqtt -Save -NoShow
+# Bandingkan baseline vs preset quick-fix botol miring pada raw.mp4:
+#   .\run_video_test.ps1 -Source "outputs\trial_line_1_2\run_xxx\raw.mp4" -NoMqtt -NoShow -Diag -OutDir "outputs\replay_baseline"
+#   .\run_video_test.ps1 -Source "outputs\trial_line_1_2\run_xxx\raw.mp4" -NoMqtt -NoShow -Diag -Preset tilt -OutDir "outputs\replay_tilt"
+# -Preset tilt hanya menambah argumen --conf-low 0.10 untuk replay; vision_config.json tidak diubah.
 [CmdletBinding()]
 param(
     [string]$Model = "models\yolo26n_seg_v1_fp16_openvino_model",
@@ -10,6 +14,8 @@ param(
     [string]$Line = "0.6,0,0.6,1",
     [ValidateSet("any", "in", "out")]
     [string]$Direction = "out",
+    [ValidateSet("baseline", "tilt")]
+    [string]$Preset = "baseline",
     [int]$VerdictDelay = 3,
     [int]$MaxFrames = 0,
     [string]$OutDir = "",
@@ -47,6 +53,7 @@ try {
     )
     if ($PSBoundParameters.ContainsKey("Line")) { $cliArgs += @("--line", $Line) }
     if ($PSBoundParameters.ContainsKey("Direction")) { $cliArgs += @("--direction", $Direction) }
+    if ($Preset -eq "tilt") { $cliArgs += @("--conf-low", "0.10") }
     if ($PSBoundParameters.ContainsKey("VerdictDelay")) { $cliArgs += @("--verdict-delay", "$VerdictDelay") }
     if (-not [string]::IsNullOrWhiteSpace($OutDir)) { $cliArgs += @("--out-dir", $OutDir) }
     if (-not $NoShow) { $cliArgs += "--show" }

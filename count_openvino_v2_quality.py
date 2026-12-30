@@ -862,6 +862,78 @@ class LiveReader:
             return self.frame, self.ts, self.n
 
 
+class AsyncVideoWriter:
+    """Penulis video non-blocking: encode/write di thread terpisah.
+
+    Frame disalin saat masuk antrean agar aman dari modifikasi anotasi/HUD
+    berikutnya. Bila antrean penuh, frame dibuang dan dihitung di ``dropped``.
+    """
+
+    def __init__(
+        self,
+        path,
+        fourcc,
+        fps,
+        frame_size,
+        maxsize=60,
+    ):
+        self.path = str(path)
+        self.writer = cv2.VideoWriter(self.path, fourcc, fps, frame_size)
+        self.queue = queue.Queue(maxsize=maxsize)
+        self.maxsize = maxsize
+        self.dropped = 0
+        self.written = 0
+        self._closed = False
+        self._error = None
+        self._thread = threading.Thread(
+            target=self._run, name="AsyncVideoWriter", daemon=True
+        )
+        self._thread.start()
+
+    def _run(self):
+        while True:
+            frame = self.queue.get()
+            try:
+                if frame is None:
+                    break
+                self.writer.write(frame)
+                self.written += 1
+            except Exception as e:
+                if self._error is None:
+                    self._error = e
+            finally:
+                self.queue.task_done()
+
+    def write(self, frame):
+        if self._closed:
+            return False
+        if self.queue.full():
+            self.dropped += 1
+            return False
+        try:
+            self.queue.put_nowait(frame.copy())
+            return True
+        except queue.Full:
+            self.dropped += 1
+            return False
+
+    def release(self):
+        if self._closed:
+            return
+        self._closed = True
+        # Sentinel di ujung antrean memastikan semua frame yang sudah masuk
+        # dikuras dulu sebelum thread berhenti dan VideoWriter asli ditutup.
+        self.queue.put(None)
+        self._thread.join()
+        try:
+            self.writer.release()
+        except Exception as e:
+            if self._error is None:
+                self._error = e
+        if self._error is not None:
+            print(f"[warn] AsyncVideoWriter {self.path}: {self._error}")
+
+
 def pick_line(frame):
     """Klik 2 titik pada frame untuk menentukan garis. Mengembalikan 'x1,y1,x2,y2' (0-1)."""
     h, w = frame.shape[:2]
@@ -1771,8 +1843,8 @@ def main():
     draw = args.show or args.save
     wfps = fps_src if not is_live else float(args.cam_fps)
     if args.save:
-        writer = cv2.VideoWriter(
-            str(session / "annotated.mp4"),
+        writer = AsyncVideoWriter(
+            session / "annotated.mp4",
             cv2.VideoWriter_fourcc(*"mp4v"),
             wfps,
             (W, H),
@@ -1780,8 +1852,8 @@ def main():
     if (
         args.save_raw
     ):  # frame asli sebelum anotasi/HUD; fps & ukuran sama dengan annotated.mp4
-        raw_writer = cv2.VideoWriter(
-            str(session / "raw.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), wfps, (W, H)
+        raw_writer = AsyncVideoWriter(
+            session / "raw.mp4", cv2.VideoWriter_fourcc(*"mp4v"), wfps, (W, H)
         )
     print(f"[info] sesi: {session}")
 
@@ -2285,9 +2357,9 @@ def main():
             print(f"[warn] drain akhir: {e}")
         flush_pending()
         cap.release()
-        if writer:
+        if writer is not None:
             writer.release()
-        if raw_writer:
+        if raw_writer is not None:
             raw_writer.release()
         ev_file.close()
         save_state(final=True)
@@ -2298,6 +2370,15 @@ def main():
     # ---- ringkasan
     elapsed = time.time() - t_start
     n_min = int(elapsed // 60) + (1 if elapsed % 60 > 0 else 0)
+    video_summary = []
+    if writer is not None:
+        video_summary.append(
+            f"Video anotasi: {writer.written} ditulis | drop={writer.dropped}"
+        )
+    if raw_writer is not None:
+        video_summary.append(
+            f"Video mentah : {raw_writer.written} ditulis | drop={raw_writer.dropped}"
+        )
     lines = [
         "=== RINGKASAN SESI ===",
         f"Mulai        : {started.isoformat(timespec='seconds')}",
@@ -2338,6 +2419,7 @@ def main():
         f"Laju         : {counter.total / (elapsed / 60):.1f} /menit"
         if elapsed > 0
         else "",
+        *video_summary,
         "",
         "--- Per menit ---",
         *[f"  menit ke-{m + 1}: {per_minute.get(m, 0)}" for m in range(n_min)],

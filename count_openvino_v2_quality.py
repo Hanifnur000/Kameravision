@@ -1410,6 +1410,12 @@ def parse_args(argv=None):
         help="berhenti setelah N frame (0 = tanpa batas; berguna untuk uji singkat)",
     )
     ap.add_argument(
+        "--stop-file",
+        default="",
+        help="path file sentinel; bila file muncul, hentikan sesi dengan rapi "
+        "(dipakai Web HMI untuk graceful stop tanpa memutus VideoWriter)",
+    )
+    ap.add_argument(
         "--mqtt-broker",
         default=cfg["mqtt_broker"],
         help="broker MQTT (default dari vision_config.json; '' = nonaktif)",
@@ -1509,16 +1515,35 @@ def parse_args(argv=None):
 def main():
     args = parse_args()
 
-    # SIGINT/SIGTERM -> KeyboardInterrupt agar blok finally menutup HTTP preview,
-    # writer, kamera, dan MQTT dengan rapi.
-    def _stop_as_interrupt(_signum, _frame):
-        raise KeyboardInterrupt
+    # Graceful stop headless: SIGINT/SIGTERM atau file sentinel (--stop-file).
+    # Loop utama keluar normal agar blok finally menutup VideoWriter, kamera,
+    # preview, dan MQTT, lalu menulis summary.txt serta state.json.
+    stop_event = threading.Event()
+    stop_file = Path(args.stop_file) if args.stop_file else None
+
+    def _request_stop(_signum, _frame):
+        stop_event.set()
+
+    def stop_requested():
+        if stop_event.is_set():
+            return True
+        if stop_file is not None:
+            try:
+                if stop_file.exists():
+                    print(
+                        "[info] stop-file terdeteksi; menghentikan sesi dengan rapi..."
+                    )
+                    stop_event.set()
+                    return True
+            except OSError:
+                pass
+        return False
 
     for _sig in (getattr(signal, "SIGINT", None), getattr(signal, "SIGTERM", None)):
         if _sig is None:
             continue
         try:
-            signal.signal(_sig, _stop_as_interrupt)
+            signal.signal(_sig, _request_stop)
         except Exception:
             pass
 
@@ -1565,9 +1590,7 @@ def main():
         bottle_cls = resolve_cls(args.bottle_class, det.names)
         label_cls = resolve_cls(args.label_class, det.names)
         tail_txt = (
-            f" | hanya {args.label_tail} frame terakhir"
-            if args.label_tail > 0
-            else ""
+            f" | hanya {args.label_tail} frame terakhir" if args.label_tail > 0 else ""
         )
         print(
             f"[info] mode LABEL | botol=id {bottle_cls} | label=id {label_cls} | "
@@ -1601,6 +1624,20 @@ def main():
     is_stream = args.source.lower().startswith(
         ("http://", "https://", "rtsp://", "rtmp://", "udp://")
     )
+    if not (is_usb or is_stream):
+        # Video uji disimpan di folder video_uji (relatif terhadap skrip ini).
+        # Terima path apa adanya, path relatif root proyek, atau nama file saja.
+        src = Path(args.source)
+        script_dir = Path(__file__).resolve().parent
+        candidates = [src]
+        if not src.is_absolute():
+            candidates.append(script_dir / src)
+            candidates.append(script_dir / "video_uji" / src)
+            candidates.append(script_dir / "video_uji" / src.name)
+        for cand in candidates:
+            if cand.is_file():
+                args.source = str(cand)
+                break
     is_live = is_usb or is_stream
     cam_backend_used = None
     if is_usb:
@@ -2213,6 +2250,8 @@ def main():
     next_id = 0
     try:
         while True:
+            if stop_requested():
+                break
             if args.max_frames and next_id >= args.max_frames:
                 break
             if reader is not None:

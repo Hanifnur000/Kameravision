@@ -1,6 +1,7 @@
 ﻿require("dotenv").config();
 
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
 const http = require("http");
 const { spawn } = require("child_process");
@@ -1170,9 +1171,95 @@ const VISION_REQUIRED_KEYS = [
 ];
 
 let edgeProcess = null;
+let edgeStopFile = null;
 let edgeStatus = "STOPPED";
 let edgeStreamPort = null;
 let edgeLogs = [];
+const EDGE_GRACEFUL_STOP_TIMEOUT_MS = 6000;
+
+function removeFileQuietly(file) {
+  if (!file) return;
+  try {
+    fs.unlinkSync(file);
+  } catch (err) {
+    if (err && err.code !== "ENOENT") {
+      console.error("[Bridge] Gagal menghapus file sementara:", err.message);
+    }
+  }
+}
+
+function waitForChildExit(child, timeoutMs) {
+  return new Promise((resolve) => {
+    if (!child || child.exitCode !== null || child.signalCode !== null) {
+      resolve(true);
+      return;
+    }
+    let settled = false;
+    const finish = (exited) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      child.off("exit", onExit);
+      child.off("close", onExit);
+      resolve(exited);
+    };
+    const onExit = () => finish(true);
+    const timer = setTimeout(() => finish(false), timeoutMs);
+    child.once("exit", onExit);
+    child.once("close", onExit);
+  });
+}
+
+function forceStopEdgeChild(child) {
+  return new Promise((resolve) => {
+    if (!child || child.exitCode !== null || child.signalCode !== null) {
+      resolve();
+      return;
+    }
+    if (process.platform === "win32" && child.pid) {
+      // taskkill /T /F memastikan child OpenCV/OpenVINO ikut berhenti.
+      let killer;
+      try {
+        killer = spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
+          windowsHide: true,
+          stdio: "ignore",
+        });
+      } catch (err) {
+        try {
+          child.kill();
+        } catch (killErr) {
+          console.error("[Bridge] Gagal menghentikan paksa Edge AI:", killErr.message);
+        }
+        resolve();
+        return;
+      }
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve();
+      };
+      killer.once("error", () => {
+        try {
+          child.kill();
+        } catch (killErr) {
+          console.error("[Bridge] Gagal menghentikan paksa Edge AI:", killErr.message);
+        }
+        finish();
+      });
+      killer.once("close", finish);
+      const timer = setTimeout(finish, 2000);
+    } else {
+      try {
+        child.kill("SIGKILL");
+      } catch (err) {
+        console.error("[Bridge] Gagal mengirim SIGKILL:", err.message);
+      }
+      resolve();
+    }
+  });
+}
 
 function readVisionConfig() {
   const cfg = { ...DEFAULT_VISION_CONFIG };
@@ -1443,7 +1530,15 @@ function buildEdgeArgs(cfg) {
 
 function startEdgeProcess(cfg) {
   const pythonPath = resolvePythonPath();
+  const stopFile = path.join(
+    os.tmpdir(),
+    `openvino-bottle-qc-stop-${process.pid}-${Date.now()}-${Math.random()
+      .toString(36)
+      .slice(2, 8)}.txt`,
+  );
+  removeFileQuietly(stopFile);
   const args = buildEdgeArgs(cfg);
+  args.push("--stop-file", stopFile);
 
   edgeLogs = [];
   pushEdgeLog(`[bridge] Menjalankan: ${pythonPath} ${args.join(" ")}`);
@@ -1455,6 +1550,7 @@ function startEdgeProcess(cfg) {
   });
 
   edgeProcess = child;
+  edgeStopFile = stopFile;
   edgeStatus = "RUNNING";
   edgeStreamPort = Number(cfg.stream_port);
 
@@ -1467,6 +1563,8 @@ function startEdgeProcess(cfg) {
       edgeProcess = null;
       edgeStatus = "STOPPED";
     }
+    if (edgeStopFile === stopFile) edgeStopFile = null;
+    removeFileQuietly(stopFile);
     broadcast("system_status", {
       status: "STOPPED",
       pid: null,
@@ -1485,6 +1583,8 @@ function startEdgeProcess(cfg) {
       edgeProcess = null;
       edgeStatus = "STOPPED";
     }
+    if (edgeStopFile === stopFile) edgeStopFile = null;
+    removeFileQuietly(stopFile);
     broadcast("system_status", {
       status: "STOPPED",
       pid: null,
@@ -1683,59 +1783,68 @@ async function handleStartSystem(req, res) {
   }
 }
 
-function handleStopSystem(res) {
+async function handleStopSystem(res) {
   try {
     const child = edgeProcess;
 
-    if (!child || child.exitCode !== null) {
+    if (!child || child.exitCode !== null || child.signalCode !== null) {
+      if (edgeStopFile) {
+        removeFileQuietly(edgeStopFile);
+        edgeStopFile = null;
+      }
       edgeProcess = null;
       edgeStatus = "STOPPED";
       sendJson(res, 200, { ok: true, status: "STOPPED", pid: null });
       return;
     }
 
-    pushEdgeLog("[bridge] Menghentikan proses Edge AI...");
+    const pid = child.pid ?? null;
+    const stopFile = edgeStopFile;
+    pushEdgeLog("[bridge] Meminta Edge AI berhenti dengan rapi...");
 
-    if (process.platform === "win32" && child.pid) {
-      // taskkill /T memastikan child OpenCV/OpenVINO ikut berhenti.
+    // Picu graceful stop lewat file sentinel agar Python keluar dari loop normal,
+    // melepas VideoWriter (annotated/raw.mp4), lalu menulis summary.txt/state.json.
+    let signaled = false;
+    if (stopFile) {
       try {
-        const killer = spawn(
-          "taskkill",
-          ["/pid", String(child.pid), "/T", "/F"],
-          { windowsHide: true },
-        );
-        killer.on("error", () => {
-          try {
-            child.kill();
-          } catch (killErr) {
-            console.error(
-              "[Bridge] Gagal menghentikan Edge AI:",
-              killErr.message,
-            );
-          }
-        });
+        fs.writeFileSync(stopFile, "stop\n", "utf8");
+        signaled = true;
       } catch (err) {
-        try {
-          child.kill();
-        } catch (killErr) {
-          console.error(
-            "[Bridge] Gagal menghentikan Edge AI:",
-            killErr.message,
-          );
-        }
+        pushEdgeLog(`[bridge] Gagal menulis stop-file: ${err.message}`);
       }
+    }
+    if (!signaled) {
+      try {
+        child.kill(process.platform === "win32" ? undefined : "SIGTERM");
+      } catch (err) {
+        console.error("[Bridge] Gagal mengirim sinyal stop:", err.message);
+      }
+    }
+
+    let exited = await waitForChildExit(child, EDGE_GRACEFUL_STOP_TIMEOUT_MS);
+    if (!exited) {
+      pushEdgeLog(
+        `[bridge] Edge AI belum berhenti setelah ${EDGE_GRACEFUL_STOP_TIMEOUT_MS / 1000} detik; menghentikan paksa...`,
+      );
+      await forceStopEdgeChild(child);
+      exited = await waitForChildExit(child, 2000);
     } else {
-      try {
-        child.kill("SIGTERM");
-      } catch (err) {
-        console.error("[Bridge] Gagal mengirim SIGTERM:", err.message);
-      }
+      pushEdgeLog("[bridge] Edge AI berhenti dengan rapi.");
+    }
+
+    if (edgeProcess === child && exited) {
+      edgeProcess = null;
+      edgeStatus = "STOPPED";
+    }
+    if (stopFile && edgeStopFile === stopFile) {
+      removeFileQuietly(stopFile);
+      edgeStopFile = null;
     }
 
     sendJson(res, 200, {
       ok: true,
       status: "STOPPED",
-      pid: child.pid ?? null,
+      pid,
     });
   } catch (err) {
     console.error("[Bridge] Gagal menghentikan Edge AI:", err.message);
@@ -2075,7 +2184,7 @@ const httpServer = http.createServer(async (req, res) => {
     }
 
     if (url.pathname === "/api/system/stop" && req.method === "POST") {
-      handleStopSystem(res);
+      await handleStopSystem(res);
       return;
     }
 

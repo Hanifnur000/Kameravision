@@ -130,20 +130,20 @@ code {
 .topbar-inner {
   width: 100%;
   max-width: 1560px;
-  min-height: 56px;
+  min-height: 68px;
   margin: 0 auto;
-  padding: 0 24px;
+  padding: 12px 24px;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 20px;
+  gap: 10px 20px;
 }
 
 .topbar-brand {
   display: flex;
   flex-direction: column;
-  gap: 1px;
-  padding-right: 20px;
+  gap: 3px;
+  padding: 2px 20px 2px 0;
   border-right: 1px solid var(--border);
   flex-shrink: 0;
 }
@@ -153,7 +153,7 @@ code {
   font-weight: 700;
   letter-spacing: 0.08em;
   color: var(--ink);
-  line-height: 1.2;
+  line-height: 1.25;
 }
 
 .brand-sub {
@@ -162,7 +162,7 @@ code {
   letter-spacing: 0.05em;
   text-transform: uppercase;
   color: var(--muted);
-  line-height: 1.2;
+  line-height: 1.3;
 }
 
 .topbar-status {
@@ -231,8 +231,7 @@ code {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  row-gap: 8px;
-  gap: 10px;
+  gap: 8px 10px;
   margin-left: auto;
   min-width: 0;
 }
@@ -1407,9 +1406,9 @@ code {
 /* ===================== WEB HMI: CONTROL PANEL ===================== */
 .hmi-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
   gap: 16px;
-  align-items: start;
+  align-items: stretch;
 }
 
 .hmi-loading {
@@ -1651,8 +1650,19 @@ code {
 }
 
 /* Mini console log Edge AI */
+.console-panel {
+  align-self: stretch;
+  min-height: 0;
+}
+
+/* Saat console ditutup, biarkan kartu tetap ringkas dan tidak memanjang kosong. */
+.console-panel:not(.is-open) {
+  align-self: start;
+}
+
 .console-panel .panel-header {
   align-items: center;
+  flex-shrink: 0;
 }
 
 .console-actions {
@@ -1661,8 +1671,9 @@ code {
 }
 
 .console-body {
-  max-height: 560px;
-  min-height: 240px;
+  flex: 1 1 auto;
+  max-height: none;
+  min-height: 280px;
   overflow: auto;
   padding: 10px 12px;
   background: #0f172a;
@@ -1855,9 +1866,9 @@ code {
    dalam satu baris, jadi status turun ke baris sendiri sebelum terjadi overflow. */
 @media (max-width: 1440px) {
   .topbar-inner {
-    padding-top: 8px;
-    padding-bottom: 8px;
-    row-gap: 6px;
+    padding-top: 10px;
+    padding-bottom: 10px;
+    row-gap: 8px;
   }
 
   .topbar-status {
@@ -1878,8 +1889,8 @@ code {
 
 @media (max-width: 1120px) {
   .topbar-inner {
-    padding: 8px 16px;
-    row-gap: 8px;
+    padding: 12px 16px;
+    row-gap: 10px;
   }
 
   .topbar-brand {
@@ -1910,6 +1921,11 @@ code {
     grid-template-columns: minmax(0, 1fr);
   }
 
+  /* Saat stack satu kolom, batasi tinggi console agar tidak mengikuti seluruh isi log. */
+  .console-body {
+    max-height: 420px;
+  }
+
   .kpi-strip {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -1934,7 +1950,7 @@ code {
   }
 
   .topbar-inner {
-    padding: 10px 12px;
+    padding: 12px;
     gap: 10px;
   }
 

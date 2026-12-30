@@ -232,6 +232,22 @@ export default function HmiControl({
                   />
                 </Field>
 
+                <Field
+                  label="Conf Low (tracker tahap 2)"
+                  hint="Ambang confidence rendah 0.0–1.0. Default 0.15; gunakan 0.10 untuk preset botol miring."
+                >
+                  <input
+                    type="number"
+                    min="0"
+                    max="1"
+                    step="0.01"
+                    className="input hmi-input"
+                    value={cfg.conf_low ?? 0.15}
+                    onChange={(event) => update('conf_low', event.target.value)}
+                    placeholder="0.15"
+                  />
+                </Field>
+
                 <Field label="Arah Hitung">
                   <select
                     className="select hmi-input"
@@ -362,6 +378,13 @@ export default function HmiControl({
                     label="Simpan Video Mentah"
                     description="Menyimpan raw.mp4 sebelum anotasi dan HUD."
                     flag="--save-raw"
+                  />
+                  <Toggle
+                    checked={cfg.diag}
+                    onChange={(event) => update('diag', event.target.checked)}
+                    label="Log Funnel Diagnostik"
+                    description="Mencetak log [funnel] per frame dan ringkasan funnel di summary.txt."
+                    flag="--diag"
                   />
                 </div>
 

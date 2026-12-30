@@ -1142,6 +1142,8 @@ const DEFAULT_VISION_CONFIG = {
   save_video: false,
   save_raw: false,
   stream_port: 8081,
+  conf_low: 0.15,
+  diag: false,
   label_ratio: 0,
   label_tail: 0,
 };
@@ -1161,7 +1163,7 @@ const VISION_NUMBER_KEYS = ["mqtt_port", "verdict_delay", "stream_port"];
 const VISION_FLOAT_KEYS = ["label_ratio"];
 // Integer opsional; label_tail = 0 artinya seluruh jendela dinilai (perilaku lama).
 const VISION_OPTIONAL_INT_KEYS = ["label_tail"];
-const VISION_BOOL_KEYS = ["show_window", "save_video", "save_raw"];
+const VISION_BOOL_KEYS = ["show_window", "save_video", "save_raw", "diag"];
 const VISION_REQUIRED_KEYS = [
   "source",
   "model",
@@ -1348,6 +1350,21 @@ function normalizeVisionConfig(input, base = DEFAULT_VISION_CONFIG) {
     cfg[key] = value;
   }
 
+  if (source.conf_low !== undefined) {
+    if (typeof source.conf_low === "boolean") {
+      return { error: "Parameter 'conf_low' harus berupa angka (0.0-1.0)" };
+    }
+    const trimmed = String(source.conf_low).trim();
+    const value = Number(trimmed);
+    if (trimmed === "" || !Number.isFinite(value)) {
+      return { error: "Parameter 'conf_low' harus berupa angka (0.0-1.0)" };
+    }
+    if (value < 0 || value > 1) {
+      return { error: "Parameter 'conf_low' harus di antara 0.0 dan 1.0" };
+    }
+    cfg.conf_low = value;
+  }
+
   for (const key of VISION_OPTIONAL_INT_KEYS) {
     if (source[key] === undefined) continue;
     if (typeof source[key] === "boolean") {
@@ -1386,6 +1403,14 @@ function normalizeVisionConfig(input, base = DEFAULT_VISION_CONFIG) {
   }
   if (cfg.label_ratio < 0 || cfg.label_ratio > 1) {
     return { error: "Parameter 'label_ratio' harus di antara 0 dan 1" };
+  }
+  if (
+    typeof cfg.conf_low !== "number" ||
+    !Number.isFinite(cfg.conf_low) ||
+    cfg.conf_low < 0 ||
+    cfg.conf_low > 1
+  ) {
+    return { error: "Parameter 'conf_low' harus di antara 0.0 dan 1.0" };
   }
   if (cfg.label_tail < 0) {
     return { error: "Parameter 'label_tail' tidak boleh negatif" };
@@ -1511,11 +1536,14 @@ function buildEdgeArgs(cfg) {
     cfg.device_id,
     "--stream-port",
     String(cfg.stream_port ?? DEFAULT_VISION_CONFIG.stream_port),
+    "--conf-low",
+    String(cfg.conf_low ?? DEFAULT_VISION_CONFIG.conf_low),
   ];
 
   if (cfg.show_window) args.push("--show");
   if (cfg.save_video) args.push("--save");
   if (cfg.save_raw) args.push("--save-raw");
+  if (cfg.diag) args.push("--diag");
 
   // Guard rasio label (0 = nonaktif) & evaluasi frame dekat garis (0 = seluruh jendela).
   if (Number(cfg.label_ratio) > 0) {

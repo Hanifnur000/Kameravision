@@ -132,6 +132,7 @@ DEFAULT_CONFIG = {
     "gate_growth": 0.5,
     "gate_max_factor": 2.0,
     "diag": False,
+    "conf_low": 0.15,
     "cam_backend": "auto",
     "label_ratio": 0.0,
     "label_tail": 0,
@@ -1287,8 +1288,9 @@ def parse_args(argv=None):
     ap.add_argument(
         "--conf-low",
         type=float,
-        default=0.15,
-        help="conf deteksi 'rendah' untuk tahap-2 tracker (0 = nonaktif)",
+        default=float(cfg.get("conf_low", 0.15)),
+        help="conf deteksi 'rendah' untuk tahap-2 tracker (0 = nonaktif); "
+        "default dari vision_config.json",
     )
     ap.add_argument("--iou", type=float, default=0.5)
     ap.add_argument("--classes", type=int, nargs="*")

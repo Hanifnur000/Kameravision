@@ -1,6 +1,8 @@
-# Jalankan uji deteksi pada video contoh atau rekaman raw hasil trial.
+# Jalankan uji deteksi pada video contoh (folder video_uji) atau rekaman raw hasil trial.
 # Contoh:
 #   .\run_video_test.ps1 -NoMqtt -Save
+#   .\run_video_test.ps1 -Source "video_uji\botol360p24fps.mp4" -NoMqtt -Save -NoShow
+#   .\run_video_test.ps1 -Source "Rohman.mp4" -NoMqtt -Save -NoShow   # nama file saja dicari di video_uji
 #   .\run_video_test.ps1 -Source "outputs\trial_line_1\run_xxx\raw.mp4" -NoMqtt -Save -NoShow
 # Bandingkan baseline vs preset quick-fix botol miring pada raw.mp4:
 #   .\run_video_test.ps1 -Source "outputs\trial_line_1_2\run_xxx\raw.mp4" -NoMqtt -NoShow -Diag -OutDir "outputs\replay_baseline"
@@ -9,7 +11,7 @@
 [CmdletBinding()]
 param(
     [string]$Model = "models\yolo26n_seg_v1_fp16_openvino_model",
-    [string]$Source = "Rohman.mp4",
+    [string]$Source = "video_uji\Rohman.mp4",
     [string]$Device = "AUTO",
     [string]$Line = "0.6,0,0.6,1",
     [ValidateSet("any", "in", "out")]
@@ -40,6 +42,19 @@ try {
         )
         $found = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
         $Python = if ($found) { $found } else { "python" }
+    }
+
+    # Nama file saja (mis. -Source "Rohman.mp4") diresolusi ke folder video_uji.
+    if (
+        -not ($Source -match '^\d+$') -and
+        $Source -notmatch '^[a-zA-Z][a-zA-Z0-9+.-]*://' -and
+        -not [System.IO.Path]::IsPathRooted($Source) -and
+        -not (Test-Path -LiteralPath $Source)
+    ) {
+        $videoCandidate = Join-Path (Join-Path $root "video_uji") $Source
+        if (Test-Path -LiteralPath $videoCandidate) {
+            $Source = Join-Path "video_uji" $Source
+        }
     }
 
     $cliArgs = @(

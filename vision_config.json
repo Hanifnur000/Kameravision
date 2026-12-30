@@ -1,5 +1,5 @@
 {
-  "source": "Sequence 01.mp4",
+  "source": "video_uji\\Sequence 01.mp4",
   "model": "models\\yolo26n_seg_v1_fp16_openvino_model",
   "device": "AUTO",
   "line": "0.6,0,0.6,1",

@@ -1,4 +1,4 @@
-# Kameravision — Real-Time Bottle Counting & Quality Inspection
+# openvino-bottle-qc — Real-Time Bottle Counting & Quality Inspection
 
 <!-- markdownlint-configure-file
 {
@@ -19,7 +19,7 @@ oleh **Node.js Bridge**, lalu ditampilkan pada **React Dashboard**.
 
 ## A. Ringkasan Proyek
 
-Kameravision terdiri dari tiga lapisan utama:
+openvino-bottle-qc terdiri dari tiga lapisan utama:
 
 | Lapisan | Teknologi | Peran |
 | --- | --- | --- |
@@ -179,7 +179,9 @@ sequenceDiagram
   opsi mencetak payload ke konsol.
 - Live preview HTTP MJPEG opsional melalui `--stream-port` (default dari
   `vision_config.json`, `8081`; `0` = nonaktif) di `/video_feed`.
-- Diagnostik track/line ke konsol dengan `--diag`.
+- Diagnostik track/line dengan `--diag`: mencetak log `[funnel]` per frame
+  (raw deteksi botol/label → filter ROI/ukuran → merge → tracker → LineCounter)
+  dan menuliskan ringkasan diagnostik funnel ke `summary.txt` saat sesi berakhir.
 - `ArgumentParser` untuk pembacaan awal `--config` maupun parser utama memakai
   `allow_abbrev=False`. Sebelumnya `--conf` (flag lengkap) terbentur sebagai
   awalan `--config` pada parser awal, sehingga nilainya sempat dibaca sebagai
@@ -193,7 +195,7 @@ sequenceDiagram
 | File | Isi |
 | --- | --- |
 | `events.csv` | Satu baris per botol yang dihitung. Header: `timestamp_iso,waktu_video_detik,frame,id,arah,total,cx,cy,conf,fps,kelas`. |
-| `summary.txt` | Ringkasan durasi, sumber, model, device, garis, FPS, latensi, total, kualitas, bukti NG, dan hitungan per menit. |
+| `summary.txt` | Ringkasan durasi, sumber, model, device, garis, FPS, latensi, total, kualitas, bukti NG, hitungan per menit, serta ringkasan diagnostik funnel (raw deteksi → filter ROI/size → merge → tracker → LineCounter) bila `--diag` aktif. |
 | `state.json` | Snapshot status: `total`, `in_count`, `out_count`, `good`, `notgood`, `rate_per_min`, `frames`, `updated`, `mqtt_connected`, `final`. Ditulis setiap 5 detik dan saat sesi berakhir. |
 | `annotated.mp4` | Video beranotasi, hanya bila `--save`. |
 | `raw.mp4` | Video frame asli sebelum anotasi/HUD, hanya bila `--save-raw`. |
@@ -337,7 +339,7 @@ Struktur berikut adalah hasil inspeksi repositori. Entri bertanda
 repositori bersih.
 
 ```text
-Kameravision/
+openvino-bottle-qc/
 ├── venv/                              # Virtual environment Python (runtime/generated)
 ├── .venv/                             # Virtual environment Python alternatif (runtime/generated)
 ├── ov_cache/                          # Cache kompilasi OpenVINO (runtime/generated)
@@ -395,6 +397,7 @@ Kameravision/
 ├── vision_config.json                 # Konfigurasi operasional Edge Vision
 ├── run_video_test.ps1                 # Launcher uji video
 ├── run_live_camera.ps1                # Launcher kamera live
+├── panduan_trial_line_kameravision.md # Panduan resmi trial lapangan
 ├── requirements.txt                   # Dependensi Python
 ├── test_gpu.py                        # Skrip uji device OpenVINO (opsional)
 ├── .gitignore
@@ -464,7 +467,7 @@ Get-NetIPAddress -AddressFamily IPv4 `
 #### Langkah 1: Buka PowerShell di root repositori
 
 ```powershell
-Set-Location "D:\Kerja\Kameravision"
+Set-Location "D:\Kerja\openvino-bottle-qc"
 ```
 
 #### Langkah 2: Buat dan aktifkan virtual environment
@@ -534,7 +537,7 @@ Minimal sesuaikan `mqtt_broker` dan `cam_backend`:
 Catatan: `vision_config.json` di repo memakai `mqtt_broker: "localhost"` (cocok
 bila Edge dan broker satu mesin); untuk Edge di laptop terpisah ganti ke IP
 laptop Server. Nilai `cam_backend` dapat `auto`, `msmf`, `dshow`, atau `any`
-(default kode/repo `auto`; skrip live default `msmf`).
+(default kode `auto`; `vision_config.json` repo dan skrip live default `msmf`).
 
 #### Langkah 6: Verifikasi instalasi
 
@@ -589,7 +592,7 @@ Atau jalankan interaktif untuk melihat log:
 Buka Windows Firewall untuk port MQTT (PowerShell sebagai Administrator):
 
 ```powershell
-New-NetFirewallRule -DisplayName "Kameravision MQTT 1883" `
+New-NetFirewallRule -DisplayName "openvino-bottle-qc MQTT 1883" `
   -Direction Inbound -Action Allow -Protocol TCP -LocalPort 1883 -Profile Private
 ```
 
@@ -606,7 +609,7 @@ Test-NetConnection -ComputerName 192.168.232.196 -Port 1883
 #### E.3.2 Backend Bridge
 
 ```powershell
-Set-Location "D:\Kerja\Kameravision\bridge"
+Set-Location "D:\Kerja\openvino-bottle-qc\bridge"
 if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 notepad .env
 npm install
@@ -637,7 +640,7 @@ Invoke-RestMethod -Uri "http://localhost:3001/"
 #### E.3.3 Frontend Dashboard
 
 ```powershell
-Set-Location "D:\Kerja\Kameravision\dashboard"
+Set-Location "D:\Kerja\openvino-bottle-qc\dashboard"
 npm install
 npm run dev
 ```
@@ -663,9 +666,9 @@ Restart `npm run dev` setelah mengubah environment Vite.
 Buka firewall untuk akses LAN bila perlu (Administrator):
 
 ```powershell
-New-NetFirewallRule -DisplayName "Kameravision Bridge 3001" `
+New-NetFirewallRule -DisplayName "openvino-bottle-qc Bridge 3001" `
   -Direction Inbound -Action Allow -Protocol TCP -LocalPort 3001 -Profile Private
-New-NetFirewallRule -DisplayName "Kameravision Dashboard 5173" `
+New-NetFirewallRule -DisplayName "openvino-bottle-qc Dashboard 5173" `
   -Direction Inbound -Action Allow -Protocol TCP -LocalPort 5173 -Profile Private
 ```
 
@@ -674,7 +677,7 @@ New-NetFirewallRule -DisplayName "Kameravision Dashboard 5173" `
 Docker hanya menjalankan infrastruktur, bukan aplikasi bridge/dashboard.
 
 ```powershell
-Set-Location "D:\Kerja\Kameravision\docker"
+Set-Location "D:\Kerja\openvino-bottle-qc\docker"
 docker compose up -d
 docker compose ps
 ```
@@ -751,11 +754,13 @@ memakai `DEFAULT_CONFIG` di dalam kode. File boleh memakai UTF-8 dengan BOM.
 | `direction` | string | `out` | `out` | Arah yang dihitung: `any`, `in`, atau `out`. Dengan `out`, hanya penyeberangan keluar yang menambah hitungan. |
 | `verdict_delay` | integer | `3` | `3` | Jumlah frame penundaan vonis kualitas setelah botol melewati garis. `0` berarti vonis langsung. |
 | `stream_port` | integer | `8081` | `8081` | Port HTTP MJPEG preview (`0` = nonaktif). |
-| `cam_backend` | string | `auto` | `auto` | Backend kamera USB: `auto`, `msmf`, `dshow`, atau `any`. `auto` di Windows mencoba `MSMF` → `ANY` → `DSHOW`. Nilai tak dikenal memakai `auto` dengan peringatan. |
+| `cam_backend` | string | `auto` | `msmf` | Backend kamera USB: `auto`, `msmf`, `dshow`, atau `any`. `auto` di Windows mencoba `MSMF` → `ANY` → `DSHOW`. Nilai tak dikenal memakai `auto` dengan peringatan. |
+| `label_ratio` | number | `0.0` | `0.5` | Minimal porsi frame berlabel dalam jendela label agar `GOOD`; `0` = nonaktif. Baseline trial lapangan memakai `0.5`. |
+| `label_tail` | integer | `0` | `0` | Hanya N frame terakhir jendela yang dinilai untuk vonis; `0` = seluruh jendela. |
 | `one_way` | boolean | `false` | tidak ada | Default opsi `--one-way` (konveyor satu arah). |
 | `gate_growth` | number | `0.5` | tidak ada | Default `--gate-growth`: pelebaran gate jarak per frame miss (fraksi `max-dist`). |
 | `gate_max_factor` | number | `2.0` | tidak ada | Default `--gate-max-factor`: batas atas pelebaran gate (kelipatan `max-dist`; `0` = tanpa batas). |
-| `diag` | boolean | `false` | tidak ada | Default `--diag`: cetak diagnostik track/line ke konsol. |
+| `diag` | boolean | `false` | tidak ada | Default `--diag`: cetak log `[funnel]` per frame dan ringkasan funnel (raw deteksi → filter ROI/size → merge → tracker → LineCounter) di konsol serta `summary.txt`. |
 
 Contoh konfigurasi untuk lini dengan garis horizontal di tengah dan hitung dua
 arah:
@@ -796,10 +801,11 @@ count_openvino_v2_quality.py --model <Model> --source <Source> --device <Device>
 | Parameter | Tipe | Default | Fungsi |
 | --- | --- | ---: | --- |
 | `-Model` | string | `models\yolo26n_seg_v1_fp16_openvino_model` | Folder model OpenVINO atau file `.xml`. |
-| `-Source` | string | `Rohman.mp4` | Path file video. File contoh tersedia di repo; berikan path lain bila perlu. |
+| `-Source` | string | `video_uji\Rohman.mp4` | Path file video. Nama file saja (mis. `Rohman.mp4`) dicari di folder `video_uji`; berikan path lain bila perlu. |
 | `-Device` | string | `AUTO` | Perangkat OpenVINO: `AUTO`, `GPU`, `CPU`, `NPU`. |
 | `-Line` | string | `0.6,0,0.6,1` (deklarasi skrip), efektif dari config | Garis hitung. Hanya diteruskan ke Python jika parameter benar-benar diberikan; jika tidak, Python memakai `vision_config.json`. |
 | `-Direction` | `any`/`in`/`out` | `out` (deklarasi skrip), efektif dari config | Arah hitung. Hanya diteruskan jika diberikan eksplisit. |
+| `-Preset` | `baseline`/`tilt` | `baseline` | Preset replay. `baseline` tidak menambah argumen; `tilt` menambahkan `--conf-low 0.10` khusus replay kasus botol miring tanpa mengubah `vision_config.json`. |
 | `-VerdictDelay` | int | `3` (deklarasi skrip), efektif dari config | Penundaan vonis dalam frame. Hanya diteruskan jika diberikan eksplisit. |
 | `-MaxFrames` | int | `0` | Batas jumlah frame. `0` berarti tanpa batas. Diteruskan sebagai `--max-frames` bila > 0. |
 | `-OutDir` | string | `""` | Folder induk sesi; diteruskan sebagai `--out-dir` bila tidak kosong (default Python `outputs`). |
@@ -808,7 +814,7 @@ count_openvino_v2_quality.py --model <Model> --source <Source> --device <Device>
 | `-SaveRaw` | switch | mati | Menyimpan video frame mentah `raw.mp4` (`--save-raw`). |
 | `-NoShow` | switch | mati | Tidak menampilkan jendela preview; secara default skrip menambahkan `--show`. |
 | `-NoMqtt` | switch | mati | Menambahkan `--mqtt-broker=`, `--stream-port 0`, dan `--no-ng-payload` (MQTT dan live preview off). |
-| `-Diag` | switch | mati | Menambahkan `--diag` untuk diagnostik track/line. |
+| `-Diag` | switch | mati | Menambahkan `--diag`: log `[funnel]` per frame serta ringkasan funnel (raw deteksi → filter ROI/size → merge → tracker → LineCounter) di `summary.txt`. |
 | `-NoNotgoodSnapshot` | switch | mati | Menonaktifkan snapshot NOTGOOD. |
 | `-MqttPrintPayload` | switch | mati | Mencetak payload JSON ke konsol. |
 
@@ -826,6 +832,7 @@ Contoh:
 .\run_video_test.ps1 -Source "D:\video\konveyor.mp4" -Save
 .\run_video_test.ps1 -Source "D:\video\konveyor.mp4" -NoShow -MaxFrames 300
 .\run_video_test.ps1 -Source "Rohman.mp4" -NoMqtt -Save -SaveRaw -Diag
+.\run_video_test.ps1 -Source "outputs\trial_line_1\run_xxx\raw.mp4" -NoMqtt -NoShow -Diag -Preset tilt -OutDir "outputs\replay_tilt"
 .\run_video_test.ps1 -Line "0.5,0,0.5,1" -Direction any -VerdictDelay 5 -MqttPrintPayload
 ```
 
@@ -860,7 +867,7 @@ count_openvino_v2_quality.py --model <Model> --source <Source>
 | `-NoShow` | switch | mati | Jalankan tanpa preview. |
 | `-PickLine` | switch | mati | Pilih garis dengan klik mouse (`--pick-line`). |
 | `-NoMqtt` | switch | mati | Menambahkan `--mqtt-broker=`, `--stream-port 0`, dan `--no-ng-payload` (MQTT dan live preview off). |
-| `-Diag` | switch | mati | Cetak diagnostik track/line (`--diag`). |
+| `-Diag` | switch | mati | Cetak log `[funnel]` per frame dan ringkasan funnel di `summary.txt` (`--diag`). |
 | `-NoCamTuning` | switch | mati | Jangan set buffer/lebar/tinggi/FPS kamera (`--no-cam-tuning`). |
 | `-NoNotgoodSnapshot` | switch | mati | Nonaktifkan snapshot NOTGOOD. |
 | `-MqttPrintPayload` | switch | mati | Cetak payload MQTT ke konsol. |
@@ -925,7 +932,7 @@ diterima dan `--conf` tetap diparse sebagai `--conf`, bukan `--config`.
 | `--max-box-h` | `0` | Abaikan box lebih tinggi dari nilai ini (piksel). |
 | `--gate-growth` | dari config (`0.5`) | Penambahan gate jarak per frame miss (fraksi `max-dist`). |
 | `--gate-max-factor` | dari config (`2.0`) | Batas atas pelebaran gate saat miss (kelipatan `max-dist`; `0` = tanpa batas). |
-| `--diag` | dari config (`false`) | Cetak diagnostik track/line ke konsol. |
+| `--diag` | dari config (`false`) | Cetak log `[funnel]` per frame (raw deteksi → filter ROI/size → merge → tracker → LineCounter) dan ringkasan funnel di `summary.txt`. |
 
 #### Garis dan counting
 
@@ -972,11 +979,17 @@ diterima dan `--conf` tetap diparse sebagai `--conf`, bukan `--config`.
 | `--bottle-class` | tidak ada | Nama atau ID kelas botol, mis. `botol`. Wajib bersama `--label-class`. |
 | `--label-class` | tidak ada | Nama atau ID kelas label, mis. `label`. Wajib bersama `--bottle-class`. |
 | `--label-min-frames` | `2` | Minimal jumlah frame berlabel agar `GOOD`. |
-| `--label-ratio` | `0.0` | Minimal porsi frame berlabel; `0` berarti tidak dipakai. |
+| `--label-ratio` | dari config (`0.0`; repo `0.5`) | Minimal porsi frame berlabel; `0` berarti tidak dipakai. |
 | `--label-margin` | `0.08` | Pelebaran kotak botol saat memeriksa pusat label (fraksi). |
 | `--label-window` | `30` | Jumlah frame terakhir yang dinilai. |
+| `--label-tail` | dari config (`0`) | Hanya N frame terakhir jendela yang dinilai; `0` = seluruh jendela. |
 | `--label-conf` | `0.3` | Confidence minimum deteksi label. |
 | `--verdict-delay` | dari config (`3`) | Tunda vonis N frame setelah melewati garis. |
+
+> **Catatan `--label-ratio`:** default `DEFAULT_CONFIG` di skrip adalah `0.0`
+> (nonaktif), sedangkan `vision_config.json` repo memakai `label_ratio: 0.5`.
+> Baseline trial lapangan menggunakan `label_ratio: 0.5` (label harus terlihat
+> pada minimal 50% jendela label).
 
 #### Kualitas mode kelas
 
@@ -1098,7 +1111,7 @@ Get-NetTCPConnection -LocalPort 1883 -State Listen
 Opsi Docker:
 
 ```powershell
-Set-Location "D:\Kerja\Kameravision\docker"
+Set-Location "D:\Kerja\openvino-bottle-qc\docker"
 docker compose up -d mqtt
 docker compose ps
 ```
@@ -1126,7 +1139,7 @@ Biarkan terminal subscriber terbuka.
 ### G.2 Jalankan Backend Bridge pada port 3001 (Laptop Server)
 
 ```powershell
-Set-Location "D:\Kerja\Kameravision\bridge"
+Set-Location "D:\Kerja\openvino-bottle-qc\bridge"
 npm install
 npm start
 ```
@@ -1152,7 +1165,7 @@ Respons health harus memuat `"status": "Bridge API is running"` dan status MQTT.
 ### G.3 Jalankan React Dashboard pada port 5173 (Laptop Server)
 
 ```powershell
-Set-Location "D:\Kerja\Kameravision\dashboard"
+Set-Location "D:\Kerja\openvino-bottle-qc\dashboard"
 npm install
 npm run dev
 ```
@@ -1180,7 +1193,7 @@ Jika dashboard menampilkan “Koneksi ke bridge API terputus”, periksa
 Sediakan file video, lalu:
 
 ```powershell
-Set-Location "D:\Kerja\Kameravision"
+Set-Location "D:\Kerja\openvino-bottle-qc"
 .\venv\Scripts\Activate.ps1
 .\run_video_test.ps1 -Source "D:\video\konveyor.mp4"
 ```
@@ -1215,7 +1228,7 @@ Saat selesai, folder `outputs/run_<timestamp>/` berisi `events.csv`,
 ### G.5 Jalankan Edge Vision mode kamera live (Laptop Edge)
 
 ```powershell
-Set-Location "D:\Kerja\Kameravision"
+Set-Location "D:\Kerja\openvino-bottle-qc"
 .\venv\Scripts\Activate.ps1
 .\run_live_camera.ps1
 ```
@@ -1982,7 +1995,7 @@ langsung dengan `--mqtt-broker`.
 #### Perbaikan (PowerShell Administrator di laptop Server)
 
 ```powershell
-New-NetFirewallRule -DisplayName "Kameravision MQTT 1883" `
+New-NetFirewallRule -DisplayName "openvino-bottle-qc MQTT 1883" `
   -Direction Inbound -Action Allow -Protocol TCP -LocalPort 1883 -Profile Private
 ```
 
@@ -2048,6 +2061,10 @@ Ubah profil jaringan menjadi Private atau buat rule untuk profil yang sesuai.
    sebelum `cv2` diimpor. Backend juga dapat diatur lewat key `cam_backend` di
    `vision_config.json` atau `--cam-backend` pada Python. Aplikasi tidak
    menyediakan fitur enumerasi kamera otomatis.
+
+   > **Catatan Windows:** di beberapa perangkat, backend `msmf` dapat salah
+   > memilih kamera internal laptop. Untuk webcam USB eksternal, backend
+   > `dshow` lebih direkomendasikan (`.\run_live_camera.ps1 -CamBackend dshow`).
 
 ### I.4 Koneksi MQTT terputus atau data tidak masuk
 
@@ -2263,16 +2280,16 @@ Invoke-WebRequest -Uri "http://localhost:3001/api/export?limit=5000" `
 Start-Service mosquitto
 
 # Broker + database (Docker)
-Set-Location "D:\Kerja\Kameravision\docker"
+Set-Location "D:\Kerja\openvino-bottle-qc\docker"
 docker compose up -d
 
 # Bridge
-Set-Location "D:\Kerja\Kameravision\bridge"
+Set-Location "D:\Kerja\openvino-bottle-qc\bridge"
 npm install
 npm start
 
 # Dashboard
-Set-Location "D:\Kerja\Kameravision\dashboard"
+Set-Location "D:\Kerja\openvino-bottle-qc\dashboard"
 npm install
 npm run dev -- --host 0.0.0.0
 ```
@@ -2280,7 +2297,7 @@ npm run dev -- --host 0.0.0.0
 ### Laptop Edge
 
 ```powershell
-Set-Location "D:\Kerja\Kameravision"
+Set-Location "D:\Kerja\openvino-bottle-qc"
 .\venv\Scripts\Activate.ps1
 
 # Uji video
@@ -2300,7 +2317,7 @@ mosquitto_sub -h 192.168.232.196 -p 1883 -t "vision/#" -v
 
 ---
 
-Dokumen ini disusun berdasarkan audit kode pada repositori Kameravision:
+Dokumen ini disusun berdasarkan audit kode pada repositori openvino-bottle-qc:
 `count_openvino_v2_quality.py`, `vision_config.json`, kedua skrip PowerShell,
 `bridge/bridge.js`, konfigurasi dashboard, serta file Docker. Perubahan hanya
 dilakukan pada `README.md`.

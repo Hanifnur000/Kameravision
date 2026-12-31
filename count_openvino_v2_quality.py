@@ -865,8 +865,14 @@ class LiveReader:
 class AsyncVideoWriter:
     """Penulis video non-blocking: encode/write di thread terpisah.
 
-    Frame disalin saat masuk antrean agar aman dari modifikasi anotasi/HUD
-    berikutnya. Bila antrean penuh, frame dibuang dan dihitung di ``dropped``.
+    Secara bawaan frame disalin saat masuk antrean agar aman dari modifikasi
+    anotasi/HUD berikutnya. Pemanggil yang menyerahkan kepemilikan frame (tidak
+    mengubah frame lagi setelah ``write``) dapat memakai ``copy=False`` untuk
+    menghindari salinan penuh frame. Bila antrean penuh, frame dibuang dan
+    dihitung di ``dropped``.
+
+    Ukuran antrean dibatasi pula oleh anggaran memori (default 64 MB) agar
+    video 720p/1080p tidak menahan puluhan frame penuh di RAM.
     """
 
     def __init__(
@@ -876,9 +882,13 @@ class AsyncVideoWriter:
         fps,
         frame_size,
         maxsize=60,
+        max_bytes=64 * 1024 * 1024,
     ):
         self.path = str(path)
         self.writer = cv2.VideoWriter(self.path, fourcc, fps, frame_size)
+        frame_bytes = max(1, int(frame_size[0]) * int(frame_size[1]) * 3)
+        mem_cap = max(2, int(max_bytes // frame_bytes))
+        maxsize = max(2, min(int(maxsize), mem_cap))
         self.queue = queue.Queue(maxsize=maxsize)
         self.maxsize = maxsize
         self.dropped = 0
@@ -904,14 +914,14 @@ class AsyncVideoWriter:
             finally:
                 self.queue.task_done()
 
-    def write(self, frame):
+    def write(self, frame, copy=True):
         if self._closed:
             return False
         if self.queue.full():
             self.dropped += 1
             return False
         try:
-            self.queue.put_nowait(frame.copy())
+            self.queue.put_nowait(frame.copy() if copy else frame)
             return True
         except queue.Full:
             self.dropped += 1
@@ -1921,7 +1931,9 @@ def main():
             cv2.LINE_AA,
         )
         if writer is not None:
-            writer.write(f_disp)
+            # Kepemilikan frame dialihkan ke writer: setelah render tidak ada
+            # modifikasi lain pada frame ini, jadi salinan penuh bisa dihindari.
+            writer.write(f_disp, copy=False)
         if args.show and not final:
             h_d, w_d = f_disp.shape[:2]
             small = (
@@ -2188,6 +2200,7 @@ def main():
                     + f" born={s['born']} stale={s['stale']} | line reject={rej_d}"
                     + f" release={rel_d} total={counter.total}"
                 )
+        crossing_frame = None
         for ev in line_events:
             m = int(ts // 60)
             per_minute[m] = per_minute.get(m, 0) + 1
@@ -2207,9 +2220,14 @@ def main():
                 # simpan frame + kotak saat melintas sebagai cadangan bila sesi berakhir
                 # sebelum vonis jatuh tempo; keduanya harus dari momen yang sama
                 base["det_box"] = t_ev["det"][:4]
-                base["frame"] = (
-                    frame.copy() if (save_ng or not args.no_ng_payload) else None
-                )
+                if save_ng or not args.no_ng_payload:
+                    # satu salinan dipakai bersama untuk semua botol yang melintas
+                    # pada frame yang sama (hanya dibaca saat snapshot)
+                    if crossing_frame is None:
+                        crossing_frame = frame.copy()
+                    base["frame"] = crossing_frame
+                else:
+                    base["frame"] = None
                 held.append(dict(due=fno + args.verdict_delay, base=base, t=t_ev))
             else:
                 finalize(base, t_ev, frame)
@@ -2244,13 +2262,16 @@ def main():
         ):  # tulis SEBELUM frame digambar, agar benar-benar tanpa anotasi/HUD
             if _profile:
                 t0 = time.perf_counter()
-            raw_writer.write(frame)
+            # serahkan frame asli ke raw_writer; bila perlu anotasi, salin sekali
+            raw_writer.write(frame, copy=False)
             if _profile:
                 _profile["video_writer"].append((time.perf_counter() - t0) * 1000)
 
         if draw or preview.has_clients:
             if _profile:
                 t0 = time.perf_counter()
+            if raw_writer is not None:
+                frame = frame.copy()
             for tid, t in active.items():
                 x1, y1, x2, y2, cf, cl = t["det"]
                 # Warna hijau HANYA untuk track yang sudah benar-benar melewati garis

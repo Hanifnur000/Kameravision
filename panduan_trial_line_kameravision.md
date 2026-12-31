@@ -1,4 +1,4 @@
-# Panduan Trial Line — Kameravision (Bottle Counting & QC)
+# Panduan Trial Line — openvino-bottle-qc (Bottle Counting & QC)
 
 Panduan ini ditujukan untuk **trial penghitung & deteksi label** di lini konveyor memakai baseline konfigurasi yang sudah tervalidasi di branch `perf/optimasi`. Trial dapat dijalankan dengan dua jalur:
 

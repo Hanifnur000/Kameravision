@@ -8,6 +8,10 @@ const DIRECTION_OPTIONS = [
   { value: 'in', label: 'in (masuk garis)' },
   { value: 'any', label: 'any (dua arah)' },
 ]
+const CONF_LOW_PRESETS = [
+  { value: '0.15', label: 'Baseline (0.15)' },
+  { value: '0.10', label: 'Botol Miring (0.10)' },
+]
 
 function Field({ label, hint, wide, children }) {
   return (
@@ -50,6 +54,9 @@ export default function HmiControl({
   const running = system?.status === 'RUNNING'
   const cfg = config ?? {}
   const loaded = Boolean(config)
+  const confLowValue = Number(cfg.conf_low ?? 0.15)
+  const isConfLowPresetActive = (value) =>
+    Number.isFinite(confLowValue) && Math.abs(confLowValue - Number(value)) < 1e-9
 
   const update = (key, value) => {
     if (!config) return
@@ -246,6 +253,24 @@ export default function HmiControl({
                     onChange={(event) => update('conf_low', event.target.value)}
                     placeholder="0.15"
                   />
+                  <div className="hmi-presets hmi-conf-presets">
+                    {CONF_LOW_PRESETS.map((preset) => {
+                      const active = isConfLowPresetActive(preset.value)
+                      return (
+                        <button
+                          key={preset.value}
+                          type="button"
+                          className={`btn btn-sm hmi-preset ${
+                            active ? 'btn-primary is-active' : 'btn-secondary'
+                          }`}
+                          aria-pressed={active}
+                          onClick={() => update('conf_low', preset.value)}
+                        >
+                          {preset.label}
+                        </button>
+                      )
+                    })}
+                  </div>
                 </Field>
 
                 <Field label="Arah Hitung">

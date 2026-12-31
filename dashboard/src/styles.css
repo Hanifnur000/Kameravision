@@ -1583,6 +1583,14 @@ code {
   height: 26px;
 }
 
+.hmi-conf-presets {
+  margin-top: 2px;
+}
+
+.hmi-conf-presets .hmi-preset {
+  max-width: 100%;
+}
+
 .hmi-toggles {
   grid-column: 1 / -1;
   display: flex;
